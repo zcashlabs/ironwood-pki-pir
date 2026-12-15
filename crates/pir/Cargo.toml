@@ -1,0 +1,31 @@
+[package]
+name = "ironwood-pki-pir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "ZIP-XXXX native P8 PIR table runtime, query host HTTP server, and O(1) wallet client"
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+ironwood-pki-protocol.workspace = true
+ironwood-pki-state.workspace = true
+rayon.workspace = true
+reinspiring.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+zakura-pir-client = { workspace = true, features = ["native"] }
+zakura-pir-protocol.workspace = true
+zakura-pir-query-server.workspace = true
+zakura-pir-server-core.workspace = true

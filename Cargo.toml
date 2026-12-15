@@ -1,0 +1,89 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/protocol",
+    "crates/state",
+    "crates/pir",
+    "crates/relay",
+    "crates/discovery",
+    "crates/vopr",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# Workspace crates.
+ironwood-pki-protocol = { path = "crates/protocol" }
+ironwood-pki-state = { path = "crates/state" }
+ironwood-pki-pir = { path = "crates/pir" }
+ironwood-pki-relay = { path = "crates/relay" }
+ironwood-pki-discovery = { path = "crates/discovery" }
+
+# Cryptography, encoding, and serialization.
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+siphasher = "1.0"
+getrandom = "0.2"
+ml-kem = { version = "0.3.4", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+# Async runtime, HTTP, and parallelism.
+axum = "0.7"
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+rayon = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+
+# Native P8 PIR profile, pinned to the exact versions used by tachyon-payments.
+zakura-pir-protocol = { version = "=0.0.1-rc5", default-features = false }
+zakura-pir-server-core = { version = "=0.0.1-rc5", default-features = false }
+zakura-pir-query-server = { version = "=0.0.1-rc5", default-features = false }
+zakura-pir-client = { version = "=0.0.1-rc5", default-features = false }
+reinspiring = "=0.1.3-rc.1"
+
+# Exact upstream ipir-sp patch block matching tachyon-payments.
+[patch.crates-io]
+ipir-sp = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
+inspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
+reinspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
+simplepir-kernel = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
+
+# Optimize PIR math dependencies even in dev/test builds.
+[profile.dev.package.valar-spiral-rs]
+overflow-checks = false
+opt-level = 3
+
+[profile.test.package.valar-spiral-rs]
+overflow-checks = false
+opt-level = 3
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test]
+opt-level = 1
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

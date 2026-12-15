@@ -1,0 +1,25 @@
+[package]
+name = "ironwood-pki-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "ZIP-XXXY req-pqek URI codec and bounded non-custodial benefactor registration relay"
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+ironwood-pki-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tokio.workspace = true
+tower.workspace = true

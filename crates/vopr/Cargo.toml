@@ -1,0 +1,18 @@
+[package]
+name = "ironwood-pki-vopr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "ZIP-XXXX deterministic PIR-VOPR fault-injection simulator and genesis-replay oracle"
+
+[dependencies]
+hex.workspace = true
+ironwood-pki-discovery.workspace = true
+ironwood-pki-pir.workspace = true
+ironwood-pki-protocol.workspace = true
+ironwood-pki-state.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true

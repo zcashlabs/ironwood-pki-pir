@@ -1,0 +1,390 @@
+//! Private O(1) Payment Discovery PIR client (`DiscoveryPirClient`) supporting both live HTTP
+//! (`reqwest`) and in-process Axum `Router` transports, with `HTTP 409` stale-routing retry,
+//! bounded setup caching, and strict `0x00` row padding + tag/epoch verification.
+
+use std::collections::HashMap;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use http_body_util::BodyExt as _;
+use ironwood_pki_protocol::{
+    DiscoveryEntry, DiscoveryTag, P8_PUBLIC_SETUP_BYTES, SessionId, decode_discovery_row,
+    discovery_row_index, hex32, sha256_bytes, u32_to_usize,
+};
+use tower::ServiceExt as _;
+
+use crate::error::DiscoveryError;
+use crate::map::DiscoveryMapDocument;
+use crate::pir::{
+    DISCOVERY_QUERY_NONCE_BYTES, DiscoveryPirEngine, DiscoveryQueryHeader, encode_query_frame,
+    parse_reply_frame,
+};
+use crate::server::MAP_SHA256_HEADER;
+
+/// Upper bound on cached `45,056 B` public setups held by one client (~2.8 MiB max).
+pub const CLIENT_SETUP_CACHE_MAX: u32 = 64;
+/// Maximum attempts for a single discovery query (initial attempt + 1x retry on HTTP 409).
+pub const CLIENT_STALE_RETRY_MAX: u32 = 2;
+
+/// Raw HTTP response returned by either live `reqwest` or in-process `Router` transport.
+struct RawHttpResponse {
+    status: StatusCode,
+    map_sha256_header: Option<String>,
+    body: Vec<u8>,
+}
+
+/// Transport abstraction allowing identical client logic over TCP HTTP or in-process `Router`.
+enum ClientTransport {
+    Http {
+        base_url: String,
+        client: reqwest::Client,
+    },
+    Router(Router),
+}
+
+impl ClientTransport {
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<RawHttpResponse, DiscoveryError> {
+        assert!(path.starts_with('/'));
+        assert!(!path.is_empty());
+        match self {
+            Self::Http { base_url, client } => {
+                send_http(base_url, client, method, path, body).await
+            }
+            Self::Router(router) => send_router(router, method, path, body).await,
+        }
+    }
+}
+
+/// Sends one HTTP request over `reqwest::Client`.
+async fn send_http(
+    base_url: &str,
+    client: &reqwest::Client,
+    method: Method,
+    path: &str,
+    body: Option<Vec<u8>>,
+) -> Result<RawHttpResponse, DiscoveryError> {
+    assert!(!base_url.is_empty());
+    assert!(path.starts_with('/'));
+    let url = format!("{base_url}{path}");
+    let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
+        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
+    let mut builder = client.request(req_method, &url);
+    if let Some(payload) = body {
+        builder = builder
+            .header("content-type", "application/octet-stream")
+            .body(payload);
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
+    let status = StatusCode::from_u16(resp.status().as_u16())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let map_sha256_header = resp
+        .headers()
+        .get(MAP_SHA256_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
+    Ok(RawHttpResponse {
+        status,
+        map_sha256_header,
+        body: bytes.to_vec(),
+    })
+}
+
+/// Sends one HTTP request directly to an in-process Axum `Router`.
+async fn send_router(
+    router: &Router,
+    method: Method,
+    path: &str,
+    body: Option<Vec<u8>>,
+) -> Result<RawHttpResponse, DiscoveryError> {
+    assert!(path.starts_with('/'));
+    assert!(!path.is_empty());
+    let req_body = match body {
+        Some(bytes) => Body::from(bytes),
+        None => Body::empty(),
+    };
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(req_body)
+        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
+    let resp = router
+        .clone()
+        .oneshot(request)
+        .await
+        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
+    let status = resp.status();
+    let map_sha256_header = resp
+        .headers()
+        .get(MAP_SHA256_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?
+        .to_bytes();
+    Ok(RawHttpResponse {
+        status,
+        map_sha256_header,
+        body: bytes.to_vec(),
+    })
+}
+
+/// Private Payment Discovery PIR client.
+pub struct DiscoveryPirClient {
+    transport: ClientTransport,
+    engine: DiscoveryPirEngine,
+    setup_cache: HashMap<SessionId, Vec<u8>>,
+}
+
+impl DiscoveryPirClient {
+    /// Creates a Discovery PIR client talking to a live HTTP host at `base_url`.
+    pub fn new_http(
+        base_url: impl Into<String>,
+        engine: DiscoveryPirEngine,
+    ) -> Result<Self, DiscoveryError> {
+        let base_url = base_url.into().trim_end_matches('/').to_string();
+        if base_url.is_empty() {
+            return Err(DiscoveryError::HttpClient(
+                "base_url must not be empty".to_string(),
+            ));
+        }
+        let client = reqwest::Client::builder()
+            .build()
+            .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
+        const { assert!(CLIENT_SETUP_CACHE_MAX >= 1) };
+        assert!(!base_url.is_empty());
+        Ok(Self {
+            transport: ClientTransport::Http { base_url, client },
+            engine,
+            setup_cache: HashMap::new(),
+        })
+    }
+
+    /// Creates a Discovery PIR client wired directly to an in-process Axum `Router`.
+    pub fn new_router(router: Router, engine: DiscoveryPirEngine) -> Self {
+        const { assert!(CLIENT_SETUP_CACHE_MAX >= 1) };
+        const { assert!(CLIENT_STALE_RETRY_MAX == 2) };
+        Self {
+            transport: ClientTransport::Router(router),
+            engine,
+            setup_cache: HashMap::new(),
+        }
+    }
+
+    /// Fetches and validates `/discovery/v1/map`, verifying `X-Map-Sha256` and `genesis_hash`.
+    pub async fn fetch_map(&self) -> Result<DiscoveryMapDocument, DiscoveryError> {
+        let resp = self
+            .transport
+            .send(Method::GET, "/discovery/v1/map", None)
+            .await?;
+        if resp.status == StatusCode::SERVICE_UNAVAILABLE {
+            return Err(DiscoveryError::ServiceUnavailable);
+        }
+        if resp.status != StatusCode::OK {
+            return Err(DiscoveryError::HttpClient(format!(
+                "GET /discovery/v1/map returned HTTP {}",
+                resp.status
+            )));
+        }
+        let header_hex = resp.map_sha256_header.ok_or(DiscoveryError::IntegrityMismatch {
+            context: "missing X-Map-Sha256 header",
+        })?;
+        let header_sha = hex32::decode_hex32(&header_hex, "X-Map-Sha256")?;
+        let computed_sha = sha256_bytes(&resp.body);
+        if header_sha != computed_sha {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "X-Map-Sha256 mismatch",
+            });
+        }
+        let json = std::str::from_utf8(&resp.body).map_err(|_| {
+            DiscoveryError::IntegrityMismatch {
+                context: "non-utf8 discovery map",
+            }
+        })?;
+        let doc = DiscoveryMapDocument::from_canonical_json(json)?;
+        if doc.genesis_hash != self.engine.genesis_hash() {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "discovery map genesis_hash mismatch",
+            });
+        }
+        assert!(doc.genesis_hash == self.engine.genesis_hash());
+        assert!(header_sha == computed_sha);
+        Ok(doc)
+    }
+
+    /// Fetches and verifies the `45,056`-byte public setup for `session_id`, using the bounded
+    /// in-memory cache when already verified.
+    pub async fn fetch_setup(
+        &mut self,
+        session_id: SessionId,
+        expected_public_sha256: [u8; 32],
+    ) -> Result<Vec<u8>, DiscoveryError> {
+        if let Some(cached) = self.setup_cache.get(&session_id) {
+            if cached.len() != u32_to_usize(P8_PUBLIC_SETUP_BYTES)
+                || sha256_bytes(cached) != expected_public_sha256
+            {
+                return Err(DiscoveryError::IntegrityMismatch {
+                    context: "cached public setup sha256 mismatch",
+                });
+            }
+            assert!(cached.len() == u32_to_usize(P8_PUBLIC_SETUP_BYTES));
+            assert!(sha256_bytes(cached) == expected_public_sha256);
+            return Ok(cached.clone());
+        }
+
+        let path = format!("/discovery/v1/setup/{session_id}");
+        let resp = self.transport.send(Method::GET, &path, None).await?;
+        if resp.status == StatusCode::SERVICE_UNAVAILABLE {
+            return Err(DiscoveryError::ServiceUnavailable);
+        }
+        if resp.status == StatusCode::NOT_FOUND {
+            return Err(DiscoveryError::StaleRouting { session_id });
+        }
+        if resp.status != StatusCode::OK {
+            return Err(DiscoveryError::HttpClient(format!(
+                "GET {path} returned HTTP {}",
+                resp.status
+            )));
+        }
+        if resp.body.len() != u32_to_usize(P8_PUBLIC_SETUP_BYTES) {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "public setup byte length",
+            });
+        }
+        let actual_sha = sha256_bytes(&resp.body);
+        if actual_sha != expected_public_sha256 {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "public setup sha256 mismatch",
+            });
+        }
+        if self.setup_cache.len() >= u32_to_usize(CLIENT_SETUP_CACHE_MAX) {
+            self.setup_cache.clear();
+        }
+        self.setup_cache.insert(session_id, resp.body.clone());
+        assert!(actual_sha == expected_public_sha256);
+        assert!(resp.body.len() == u32_to_usize(P8_PUBLIC_SETUP_BYTES));
+        Ok(resp.body)
+    }
+
+    /// Privately fetches `epoch_id`'s row for `tag` via PIR (with 1x retry on `HTTP 409`),
+    /// verifies strict `0x00` row padding, and returns all matching `DiscoveryEntry` items.
+    pub async fn query_tag(
+        &mut self,
+        epoch_id: u32,
+        tag: DiscoveryTag,
+    ) -> Result<Vec<DiscoveryEntry>, DiscoveryError> {
+        const { assert!(CLIENT_STALE_RETRY_MAX == 2) };
+        let mut last_err: Option<DiscoveryError> = None;
+
+        for attempt in 0..CLIENT_STALE_RETRY_MAX {
+            match self.query_tag_once(epoch_id, tag).await {
+                Ok(entries) => {
+                    assert!(entries.iter().all(|e| e.tag == tag));
+                    return Ok(entries);
+                }
+                Err(DiscoveryError::StaleRouting { session_id }) => {
+                    self.setup_cache.remove(&session_id);
+                    last_err = Some(DiscoveryError::StaleRouting { session_id });
+                    if attempt + 1 == CLIENT_STALE_RETRY_MAX {
+                        break;
+                    }
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        Err(last_err.expect("stale routing error recorded"))
+    }
+
+    /// Executes a single map + setup + encrypted PIR query attempt for `(epoch_id, tag)`.
+    async fn query_tag_once(
+        &mut self,
+        epoch_id: u32,
+        tag: DiscoveryTag,
+    ) -> Result<Vec<DiscoveryEntry>, DiscoveryError> {
+        let map = self.fetch_map().await?;
+        let epoch_desc = map
+            .epoch(epoch_id)
+            .ok_or(DiscoveryError::EpochNotFound { epoch_id })?
+            .clone();
+        let row_index = discovery_row_index(&map.genesis_hash, epoch_id, tag);
+        let public_setup = self
+            .fetch_setup(epoch_desc.session_id, epoch_desc.public_sha256)
+            .await?;
+
+        let (secret, raw_payload) = self.engine.prepare_client_query(row_index)?;
+        let mut nonce = [0u8; DISCOVERY_QUERY_NONCE_BYTES as usize];
+        getrandom::getrandom(&mut nonce)
+            .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
+        let header = DiscoveryQueryHeader::new(epoch_desc.session_id, nonce);
+        let framed_req = encode_query_frame(&header, &raw_payload);
+
+        let path = format!("/discovery/v1/query/{}", epoch_desc.session_id);
+        let resp = self
+            .transport
+            .send(Method::POST, &path, Some(framed_req))
+            .await?;
+        let raw_reply = parse_query_http_response(resp, epoch_desc.session_id, &header)?;
+
+        let row_bytes = self
+            .engine
+            .decode_client_reply(&secret, &public_setup, &raw_reply)?;
+        let decoded_row = decode_discovery_row(&row_bytes)?;
+
+        let mut matches = Vec::new();
+        for entry in decoded_row.matching_entries(tag) {
+            if entry.height < epoch_desc.start_height || entry.height > epoch_desc.end_height {
+                return Err(DiscoveryError::IntegrityMismatch {
+                    context: "discovery entry height outside epoch bounds",
+                });
+            }
+            matches.push(entry.clone());
+        }
+        let max_slots = u32_to_usize(ironwood_pki_protocol::DISCOVERY_ROW_ENTRIES_COUNT_MAX);
+        assert!(matches.iter().all(|e| e.tag == tag));
+        assert!(matches.len() <= max_slots);
+        Ok(matches)
+    }
+}
+
+/// Maps HTTP status codes from `POST /discovery/v1/query/{session_id}` and validates the echoed
+/// 52-byte header.
+fn parse_query_http_response(
+    resp: RawHttpResponse,
+    session_id: SessionId,
+    expected_header: &DiscoveryQueryHeader,
+) -> Result<Vec<u8>, DiscoveryError> {
+    if resp.status == StatusCode::CONFLICT {
+        return Err(DiscoveryError::StaleRouting { session_id });
+    }
+    if resp.status == StatusCode::SERVICE_UNAVAILABLE {
+        return Err(DiscoveryError::ServiceUnavailable);
+    }
+    if resp.status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(DiscoveryError::RateLimited);
+    }
+    if resp.status != StatusCode::OK {
+        return Err(DiscoveryError::HttpClient(format!(
+            "POST /discovery/v1/query returned HTTP {}",
+            resp.status
+        )));
+    }
+    let raw_reply = parse_reply_frame(&resp.body, expected_header)?;
+    assert!(raw_reply.len() == u32_to_usize(crate::pir::P8_RAW_REPLY_BYTES));
+    assert!(expected_header.session_id == session_id);
+    Ok(raw_reply.to_vec())
+}

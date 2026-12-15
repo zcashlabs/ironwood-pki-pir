@@ -1,0 +1,214 @@
+//! Protocol constants, domain separators, and mandatory compile-time bounds for ZIP-XXXX
+//! (aligned with NU9 per-Ironwood-action `opaque_bytes`) and Payment Discovery (`ZKD1`).
+
+// --- Cryptographic & wire sizes (bytes) ---
+
+/// FIPS 203 ML-KEM-768 encapsulation key length in bytes (`384 * 3 + 32`).
+pub const KEY_BYTES: u32 = 1_184;
+/// FIPS 203 ML-KEM-1024 encapsulation key length in bytes (`384 * 4 + 32`, for future-proofing).
+pub const ML_KEM_1024_KEY_BYTES: u32 = 1_568;
+/// FIPS 203 ML-KEM-768 ciphertext length in bytes.
+pub const KEM_CIPHERTEXT_BYTES: u32 = 1_088;
+/// FIPS 203 ML-KEM shared secret length in bytes.
+pub const KEM_SHARED_SECRET_BYTES: u32 = 32;
+/// Ironwood receiver diversifier `d` length in bytes.
+pub const DIVERSIFIER_BYTES: u32 = 11;
+/// Ironwood diversified transmission key `pk_d` length in bytes.
+pub const PK_D_BYTES: u32 = 32;
+/// Canonical Ironwood receiver length in bytes (`d(11) || pk_d(32)`).
+pub const RECEIVER_BYTES: u32 = 43;
+/// SHA-256 key digest length in bytes.
+pub const DIGEST_BYTES: u32 = 32;
+/// Canonical rank index wire width in bytes (`u32` little-endian, supporting 4.29B keys).
+pub const RANK_INDEX_BYTES: u32 = 4;
+/// Short PQ receiver length in bytes (`receiver(43) || digest(32) || rank_index(4)`).
+pub const SHORT_RECEIVER_BYTES: u32 = 79;
+/// Fixed PIR row width in bytes (native P8 `reinspiring` profile).
+pub const ROW_BYTES: u32 = 8_192;
+
+// --- ML-KEM-768 FIPS 203 §7.2 encapsulation key modulus bounds ---
+
+/// ML-KEM prime modulus `q = 3,329` from FIPS 203.
+pub const ML_KEM_MODULUS_Q: u16 = 3_329;
+/// Module rank `k = 3` for ML-KEM-768.
+pub const ML_KEM_768_POLYS_COUNT: u32 = 3;
+/// Polynomial degree `n = 256` coefficients per polynomial in ML-KEM.
+pub const ML_KEM_POLY_COEFFS_COUNT: u32 = 256;
+/// Total 12-bit coefficients in an ML-KEM-768 encapsulation key (`3 * 256 = 768`).
+pub const ML_KEM_768_COEFFS_COUNT: u32 = 768;
+/// Byte length of `ByteEncode_12(t_hat)` in an ML-KEM-768 encapsulation key (`768 * 12 / 8`).
+pub const ML_KEM_768_POLY_BYTES: u32 = 1_152;
+/// Byte length of the public seed `rho` appended to `t_hat` (unconstrained 32-byte seed).
+pub const ML_KEM_768_SEED_BYTES: u32 = 32;
+
+// --- NU9 per-Ironwood-action `opaque_bytes` & consensus economic bounds ---
+
+/// Magic header for NU9 v1 per-action PKI key registration (`"ZKR1" || ek`).
+pub const REGISTRATION_MAGIC: [u8; 4] = *b"ZKR1";
+/// Registration action header width in bytes (`"ZKR1"` magic only).
+pub const REGISTRATION_HEADER_BYTES: u32 = 4;
+/// Exact byte length of one valid `ZKR1` registration action (`4 + 1,184`).
+pub const REGISTRATION_ACTION_BYTES: u32 = 1_188;
+/// NU9 consensus per-Ironwood-action cap on `opaque_bytes` (room for ML-KEM-1024 + metadata).
+pub const ACTION_OPAQUE_BYTES_MAX: u32 = 2_048;
+/// Maximum `ZKR1` registration actions batched into one NU9 Ironwood bundle.
+pub const BUNDLE_REGISTRATION_ACTIONS_MAX: u32 = 8;
+/// Consensus per-block cap on opaque bytes (`32 KiB/block`: <= 27 keys/block, <= 13.78 GB/yr).
+pub const BLOCK_OPAQUE_BYTES_MAX: u32 = 32_768;
+/// Consensus unconditional burn per opaque byte in zatoshis (~0.00095 ZEC/key).
+pub const OPAQUE_BYTE_BURN_ZAT: u64 = 80;
+
+// --- Payment Discovery (`ZKD1`) per-action & PIR geometry bounds ---
+
+/// Magic header for NU9 v1 per-action PQ payment discovery (`"ZKD1" || tag || kem_ct || hint`).
+pub const DISCOVERY_MAGIC: [u8; 4] = *b"ZKD1";
+/// Discovery action header width in bytes (`"ZKD1"` magic only).
+pub const DISCOVERY_HEADER_BYTES: u32 = 4;
+/// Truncated discovery tag length in bytes (`128`-bit tag binding off-chain receiver or channel).
+pub const DISCOVERY_TAG_BYTES: u32 = 16;
+/// Encrypted note/recovery hint length in bytes carried alongside `kem_ct`.
+pub const DISCOVERY_HINT_BYTES: u32 = 12;
+/// Exact byte length of one valid `ZKD1` discovery action (`4 + 16 + 1,088 + 12`).
+pub const DISCOVERY_ACTION_BYTES: u32 = 1_120;
+/// Width of block height, tx index, and action index fields in `DiscoveryEntry` (`u32 LE` each).
+pub const DISCOVERY_COORD_BYTES: u32 = 4;
+/// Fixed PIR discovery entry size in bytes:
+/// `tag(16) || kem_ct(1,088) || hint(12) || height(4) || tx_index(4) || action_index(4)`.
+pub const DISCOVERY_ENTRY_BYTES: u32 = 1_128;
+/// Maximum discovery entries packed into one 8,192 B row (`7 * 1,128 = 7,896 B`).
+pub const DISCOVERY_ROW_ENTRIES_COUNT_MAX: u32 = 7;
+/// Byte span of the 7 entry slots in one discovery row (`7 * 1,128 = 7,896`).
+pub const DISCOVERY_ROW_ENTRIES_BYTES: u32 = 7_896;
+/// Mandatory trailing zero-padding byte count per discovery row (`8,192 - 7,896 = 296`).
+pub const DISCOVERY_ROW_PADDING_BYTES: u32 = 296;
+/// Number of consecutive blocks indexed into one discovery PIR epoch table.
+pub const DISCOVERY_EPOCH_BLOCKS: u32 = 128;
+
+// --- Fixed PKI PIR table geometry (native P8 reinspiring profile: 32 MiB raw) ---
+
+/// Number of rows in one fixed-geometry PIR data table.
+pub const TABLE_ROWS_COUNT: u32 = 4_096;
+/// Raw byte size of one PIR data table (`4,096 * 8,192 = 32 MiB`).
+pub const TABLE_BYTES: u32 = 33_554_432;
+/// Fixed self-verifying PKI data entry size in bytes (`digest(32) || ek(1,184) || rank_index(4)`).
+pub const DATA_ENTRY_BYTES: u32 = 1_220;
+/// Maximum PKI entries packed into one 8,192 B row (`7,320 B` entries + `872 B` strict `0x00` pad).
+pub const DATA_ROW_ENTRIES_COUNT_MAX: u32 = 6;
+/// Byte span of the 6 entry slots in one PKI data row (`6 * 1,220 = 7,320`).
+pub const DATA_ROW_ENTRIES_BYTES: u32 = 7_320;
+/// Mandatory trailing zero-padding byte count per PKI data row (`8,192 - 7,320 = 872`).
+pub const DATA_ROW_PADDING_BYTES: u32 = 872;
+/// Maximum PKI entries stored in one 32 MiB PIR data table (`4,096 * 6 = 24,576`).
+pub const DATA_TABLE_ENTRIES_COUNT_MAX: u32 = 24_576;
+
+// --- Native P8 PIR wire sizes (bytes) ---
+
+/// Native P8 public setup payload size in bytes (`GET /registry/v1/public/{session_id}`).
+pub const P8_PUBLIC_SETUP_BYTES: u32 = 45_056;
+/// Native P8 encrypted query request payload size in bytes.
+pub const P8_QUERY_REQUEST_BYTES: u32 = 28_212;
+/// Native P8 encrypted query reply payload size in bytes.
+pub const P8_QUERY_REPLY_BYTES: u32 = 10_292;
+
+// --- Deterministic execution, finality, and static memory bounds ---
+
+/// Confirmations behind chain tip before anchoring (absorbs routine 1-block tip races).
+pub const CONFIRMATION_DEPTH_BLOCKS: u32 = 2;
+/// Unconditional deterministic publication cadence in blocks (~5 min at 75 s blocks).
+pub const PUBLISH_INTERVAL_BLOCKS: u32 = 4;
+/// Finality depth matching Zebra `MAX_BLOCK_REORG_HEIGHT` (sealed tables are genuinely final).
+pub const FINALITY_DEPTH_BLOCKS: u32 = 1_000;
+/// Fixed ring buffer slot count (`FINALITY_DEPTH_BLOCKS + 1` keeps `h_common` inclusive).
+pub const BLOCK_STATE_RING_SLOTS_COUNT: u32 = 1_001;
+/// Static publication ring buffer capacity (`[active, previous]`).
+pub const PUBLICATIONS_RETAINED_COUNT: u32 = 2;
+/// Maximum mutable data tables that may differ across a 4-block publication boundary.
+pub const MUTABLE_TABLES_DIFF_MAX: u32 = 2;
+/// Bounded recovery replay budget per tick (strictly exceeds `PUBLISH_INTERVAL_BLOCKS`).
+pub const REPLAY_BLOCKS_PER_TICK_MAX: u32 = 256;
+/// Bounded open-addressing probe limit for the startup-keyed deduplication table.
+pub const DEDUP_PROBE_STEPS_MAX: u32 = 64;
+/// Bounded concurrent in-flight PIR evaluations per query host.
+pub const QUERY_CONCURRENCY_MAX: u32 = 16;
+
+// --- Protocol identifiers and SHA-256 domain separators ---
+
+/// Canonical PKI registry protocol identifier reported in `/registry/v1/map`.
+pub const PROTOCOL_ID: &str = "ironwood-registry-pir-v1";
+/// Canonical Payment Discovery protocol identifier reported in `/discovery/v1/map`.
+pub const DISCOVERY_PROTOCOL_ID: &str = "ironwood-discovery-pir/v1";
+/// Canonical native P8 PIR profile identifier reported in map documents.
+pub const PROFILE_ID: &str = "reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1";
+/// Domain separator for network-scoped ML-KEM-768 key digests.
+pub const KEY_DIGEST_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/ek\0";
+/// Domain separator for the sequential registry `running_hash`.
+pub const RUNNING_HASH_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/hash\0";
+/// Domain separator for content-addressed PKI PIR table `session_id` derivation.
+pub const SESSION_ID_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/session\0";
+/// Domain separator for off-chain-bound first-contact payment discovery tags (ZIP-XXXX §7.3).
+pub const FIRST_CONTACT_TAG_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/first-contact\0";
+/// Domain separator for post-first-contact bilateral channel discovery tags.
+pub const CHANNEL_TAG_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/channel\0";
+/// Domain separator for mapping `(genesis_hash, epoch_id, tag)` to a PIR row index.
+pub const DISCOVERY_ROW_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/row\0";
+/// Domain separator for content-addressed Discovery PIR epoch `session_id` derivation.
+pub const DISCOVERY_SESSION_ID_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/session\0";
+
+// --- Mandatory PKI & NU9 per-action compile-time invariants ---
+
+const_assert!(SHORT_RECEIVER_BYTES == RECEIVER_BYTES + DIGEST_BYTES + RANK_INDEX_BYTES);
+const_assert!(REGISTRATION_HEADER_BYTES == REGISTRATION_MAGIC.len() as u32);
+const_assert!(REGISTRATION_ACTION_BYTES == REGISTRATION_HEADER_BYTES + KEY_BYTES);
+const_assert!(REGISTRATION_ACTION_BYTES <= ACTION_OPAQUE_BYTES_MAX);
+const_assert!(ML_KEM_1024_KEY_BYTES + REGISTRATION_HEADER_BYTES <= ACTION_OPAQUE_BYTES_MAX);
+const_assert!(ACTION_OPAQUE_BYTES_MAX <= BLOCK_OPAQUE_BYTES_MAX);
+const_assert!(
+    BUNDLE_REGISTRATION_ACTIONS_MAX * REGISTRATION_ACTION_BYTES <= BLOCK_OPAQUE_BYTES_MAX
+);
+const_assert!(DATA_ENTRY_BYTES == DIGEST_BYTES + KEY_BYTES + RANK_INDEX_BYTES);
+const_assert!(DATA_ROW_ENTRIES_COUNT_MAX * DATA_ENTRY_BYTES <= ROW_BYTES);
+const_assert!(DATA_TABLE_ENTRIES_COUNT_MAX == TABLE_ROWS_COUNT * DATA_ROW_ENTRIES_COUNT_MAX);
+const_assert!(CONFIRMATION_DEPTH_BLOCKS < FINALITY_DEPTH_BLOCKS);
+const_assert!(BLOCK_STATE_RING_SLOTS_COUNT == FINALITY_DEPTH_BLOCKS + 1);
+const_assert!(REPLAY_BLOCKS_PER_TICK_MAX > PUBLISH_INTERVAL_BLOCKS);
+const_assert!(PUBLICATIONS_RETAINED_COUNT == 2);
+
+// --- Mandatory Payment Discovery (`ZKD1`) compile-time invariants ---
+
+const_assert!(DISCOVERY_HEADER_BYTES == DISCOVERY_MAGIC.len() as u32);
+const_assert!(
+    DISCOVERY_ACTION_BYTES
+        == DISCOVERY_HEADER_BYTES
+            + DISCOVERY_TAG_BYTES
+            + KEM_CIPHERTEXT_BYTES
+            + DISCOVERY_HINT_BYTES
+);
+const_assert!(DISCOVERY_ACTION_BYTES <= ACTION_OPAQUE_BYTES_MAX);
+const_assert!(
+    DISCOVERY_ENTRY_BYTES
+        == DISCOVERY_TAG_BYTES
+            + KEM_CIPHERTEXT_BYTES
+            + DISCOVERY_HINT_BYTES
+            + DISCOVERY_COORD_BYTES * 3
+);
+const_assert!(
+    DISCOVERY_ROW_ENTRIES_BYTES == DISCOVERY_ROW_ENTRIES_COUNT_MAX * DISCOVERY_ENTRY_BYTES
+);
+const_assert!(DISCOVERY_ROW_ENTRIES_BYTES <= ROW_BYTES);
+const_assert!(DISCOVERY_ROW_PADDING_BYTES == ROW_BYTES - DISCOVERY_ROW_ENTRIES_BYTES);
+const_assert!(DISCOVERY_ROW_PADDING_BYTES == 296);
+const_assert!(DISCOVERY_EPOCH_BLOCKS > 0);
+const_assert!(TABLE_ROWS_COUNT.is_power_of_two());
+
+// --- Additional structural compile-time invariants ---
+
+const_assert!(RECEIVER_BYTES == DIVERSIFIER_BYTES + PK_D_BYTES);
+const_assert!(ML_KEM_768_COEFFS_COUNT == ML_KEM_768_POLYS_COUNT * ML_KEM_POLY_COEFFS_COUNT);
+const_assert!(ML_KEM_768_POLY_BYTES * 8 == ML_KEM_768_COEFFS_COUNT * 12);
+const_assert!(ML_KEM_768_POLY_BYTES.is_multiple_of(3));
+const_assert!(KEY_BYTES == ML_KEM_768_POLY_BYTES + ML_KEM_768_SEED_BYTES);
+const_assert!(DATA_ROW_ENTRIES_BYTES == DATA_ROW_ENTRIES_COUNT_MAX * DATA_ENTRY_BYTES);
+const_assert!(DATA_ROW_PADDING_BYTES == ROW_BYTES - DATA_ROW_ENTRIES_BYTES);
+const_assert!(DATA_ROW_PADDING_BYTES == 872);
+const_assert!(TABLE_BYTES == TABLE_ROWS_COUNT * ROW_BYTES);
+const_assert!(usize::BITS >= 32);
