@@ -249,6 +249,7 @@ fn rpc_block_json_parser_skips_coinbase_and_rejects_malformed() {
     let bad_hex = json!({
         "height": 42,
         "hash": block_hash_hex,
+        "previousblockhash": prev_hash_hex,
         "tx": [ {}, { "actions": [{ "opaque_bytes": "not-valid-hex!!" }] } ]
     });
     assert!(matches!(
@@ -928,4 +929,43 @@ fn dummy_ml_kem_ciphertext_and_bound_hybrid_kdf_properties() {
     assert_ne!(k_base, k_diff_entry);
     assert_ne!(k_base, k_diff_epk);
     assert_ne!(k_base, k_diff_cmx);
+}
+
+#[test]
+fn ziggura_variant_two_rpc_checks_cardinality_length_digest_and_byte_order() {
+    use crate::chain::{rpc_delivery, rpc_display_hash};
+    let iw = serde_json::json!({
+        "bundleVariant": 2, "deliveryLen": 1, "actions": [{}], "vDelivery": ["ab"],
+        "ironwood_delivery_digest": "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"
+    });
+    let block = serde_json::json!({
+        "height": 256, "hash": "ab".repeat(32), "previousblockhash": "ce".repeat(32),
+        "tx": [{}, {"ironwood": iw}]
+    });
+    let parsed = parse_rpc_block_json(&block).unwrap();
+    assert_eq!(parsed.actions[0].opaque_bytes, [0xab]);
+    assert_eq!(
+        rpc_display_hash(&format!("01{}", "00".repeat(31))).unwrap()[31],
+        1
+    );
+    for (field, bad) in [
+        ("vDelivery", serde_json::json!(["aa"])),
+        ("actions", serde_json::json!([])),
+        ("deliveryLen", serde_json::json!(2049)),
+        ("bundleVariant", serde_json::json!(0)),
+        ("bundleVariant", serde_json::json!(1)),
+        ("ironwood_delivery_digest", serde_json::json!(null)),
+    ] {
+        let mut malformed = iw.clone();
+        malformed[field] = bad;
+        assert!(rpc_delivery(&malformed).is_err());
+        let mut bad = block.clone();
+        bad["tx"][1]["ironwood"] = malformed;
+        assert!(parse_rpc_block_json(&bad).is_err());
+    }
+    for txs in [json!([]), json!([{}, "txid"]), json!([{"ironwood": iw}])] {
+        let mut bad = block.clone();
+        bad["tx"] = txs;
+        assert!(parse_rpc_block_json(&bad).is_err());
+    }
 }

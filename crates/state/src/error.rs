@@ -45,6 +45,10 @@ pub enum StateError {
         curr_action_index: u32,
     },
 
+    /// A purported NU9 block violates ZIP 218 or the delivery field size bounds.
+    #[error("invalid NU9 action count or delivery length")]
+    InvalidDeliveryBounds,
+
     /// Sum of opaque-bytes payloads in one block exceeded `BLOCK_OPAQUE_BYTES_MAX`.
     #[error(
         "block opaque bytes {block_opaque_bytes} exceeds BLOCK_OPAQUE_BYTES_MAX ({limit_bytes})"

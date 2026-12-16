@@ -11,17 +11,16 @@
 
 use ironwood_pki_protocol::{
     BLOCK_OPAQUE_BYTES_MAX, DATA_ROW_ENTRIES_COUNT_MAX, DATA_TABLE_ENTRIES_COUNT_MAX,
-    EncapsulationKey, EncapsulationKeyRef, FINALITY_DEPTH_BLOCKS, KeyDigest,
+    EncapsulationKey, EncapsulationKeyRef, FINALITY_DEPTH_BLOCKS, KeyDigest, MAX_DELIVERY_LEN,
     MUTABLE_TABLES_DIFF_MAX, PUBLISH_INTERVAL_BLOCKS, REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES,
-    RegistrationActionOutcome, RegistrationMalformedReason, TABLE_BYTES, TableState, div_ceil_u32,
-    div_floor_u32, is_publish_tick, is_valid_fips203_ek_bytes, parse_registration_action,
-    running_hash_initial, running_hash_update, sha256_bytes, u32_to_usize, usize_to_u32,
-    verify_table_zero_padding, write_data_entry_slot,
+    RegistrationActionOutcome, RegistrationMalformedReason, TABLE_BYTES, TableState,
+    ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX, div_ceil_u32, div_floor_u32,
+    is_publish_tick, is_valid_fips203_ek_bytes, parse_registration_action, running_hash_initial,
+    running_hash_update, sha256_bytes, u32_to_usize, usize_to_u32, verify_table_zero_padding,
+    write_data_entry_slot,
 };
 
-use crate::config::{
-    BLOCK_VALID_KEYS_MAX, REORG_MUTABLE_TABLES_MAX, RegistryConfig, RegistryMetrics,
-};
+use crate::config::{REORG_MUTABLE_TABLES_MAX, RegistryConfig, RegistryMetrics};
 use crate::dedup::DedupIndex;
 use crate::error::StateError;
 use crate::publication::{PublicationRing, PublishedSnapshot, PublishedTableMeta, TableBufferPool};
@@ -93,7 +92,7 @@ struct TableLifecycle {
 }
 
 struct BlockParseBatch<'a> {
-    accepted: [Option<(KeyDigest, EncapsulationKeyRef<'a>)>; BLOCK_VALID_KEYS_MAX as usize],
+    accepted: [Option<(KeyDigest, EncapsulationKeyRef<'a>)>; ZIP218_BLOCK_ACTIONS_MAX as usize],
     accepted_count: u32,
     duplicate_count: u32,
     malformed_length_count: u32,
@@ -406,23 +405,51 @@ impl RegistryStateMachine {
         Some(bytes)
     }
 
-    /// Atomically ingests one canonical block's NU9 Ironwood actions in `(tx_index, action_index)`
-    /// order, enforcing `BLOCK_OPAQUE_BYTES_MAX`, dedup, `running_hash`, and `close_height`.
+    /// Ingests a block under the legacy aggregate byte limit. Use `ingest_nu9_block`
+    /// for the NU9 action limit and per-entry length checks.
     pub fn ingest_block(
         &mut self,
         height: u32,
         block_hash: [u8; 32],
         actions: &[BlockAction<'_>],
     ) -> Result<IngestBlockOutcome, StateError> {
+        self.ingest_bounded(height, block_hash, actions, BLOCK_OPAQUE_BYTES_MAX)
+    }
+
+    /// The NU9 ZIP has no legacy 32 KiB aggregate limit. Validate ZIP 218 and the
+    /// individual entry sizes before admitting the full set of ordered actions.
+    pub fn ingest_nu9_block(
+        &mut self,
+        height: u32,
+        block_hash: [u8; 32],
+        actions: &[BlockAction<'_>],
+    ) -> Result<IngestBlockOutcome, StateError> {
+        if actions.len() > ZIP218_BLOCK_ACTIONS_MAX as usize
+            || actions
+                .iter()
+                .any(|a| !(1..=MAX_DELIVERY_LEN as usize).contains(&a.opaque_bytes.len()))
+        {
+            return Err(StateError::InvalidDeliveryBounds);
+        }
+        self.ingest_bounded(height, block_hash, actions, ZIP218_BLOCK_DELIVERY_BYTES_MAX)
+    }
+
+    fn ingest_bounded(
+        &mut self,
+        height: u32,
+        block_hash: [u8; 32],
+        actions: &[BlockAction<'_>],
+        limit: u32,
+    ) -> Result<IngestBlockOutcome, StateError> {
         assert!(self.entries.capacity() == u32_to_usize(self.entries_capacity_max));
         self.validate_block_height(height)?;
-        validate_block_actions_bounds(actions)?;
+        validate_block_actions_bounds(actions, limit)?;
 
         let batch = self.collect_block_entries(height, actions);
         let new_total = self
             .total_entries_count()
             .checked_add(batch.accepted_count)
-            .expect("accepted_count <= 27 cannot overflow u32");
+            .expect("accepted_count <= 330 cannot overflow u32");
         if new_total > self.entries_capacity_max {
             return Err(StateError::CapacityExceeded {
                 required_entries_count: new_total,
@@ -601,7 +628,7 @@ impl RegistryStateMachine {
         actions: &[BlockAction<'a>],
     ) -> BlockParseBatch<'a> {
         let mut batch = BlockParseBatch {
-            accepted: [None; BLOCK_VALID_KEYS_MAX as usize],
+            accepted: [None; ZIP218_BLOCK_ACTIONS_MAX as usize],
             accepted_count: 0,
             duplicate_count: 0,
             malformed_length_count: 0,
@@ -635,7 +662,7 @@ impl RegistryStateMachine {
                     if self.dedup.contains(&digest) || batch_contains_digest(&batch, &digest) {
                         batch.duplicate_count += 1;
                     } else {
-                        assert!(batch.accepted_count < BLOCK_VALID_KEYS_MAX);
+                        assert!(batch.accepted_count < ZIP218_BLOCK_ACTIONS_MAX);
                         batch.accepted[u32_to_usize(batch.accepted_count)] = Some((digest, ek_ref));
                         batch.accepted_count += 1;
                     }
@@ -643,7 +670,7 @@ impl RegistryStateMachine {
             }
         }
 
-        assert!(batch.accepted_count <= BLOCK_VALID_KEYS_MAX);
+        assert!(batch.accepted_count <= ZIP218_BLOCK_ACTIONS_MAX);
         assert!(
             u64::from(batch.accepted_count)
                 + u64::from(batch.duplicate_count)
@@ -1021,7 +1048,10 @@ impl RegistryStateMachine {
     }
 }
 
-fn validate_block_actions_bounds(actions: &[BlockAction<'_>]) -> Result<(), StateError> {
+fn validate_block_actions_bounds(
+    actions: &[BlockAction<'_>],
+    limit: u32,
+) -> Result<(), StateError> {
     let mut total_opaque_bytes: u64 = 0;
     let mut prev_coord: Option<(u32, u32)> = None;
 
@@ -1040,21 +1070,21 @@ fn validate_block_actions_bounds(actions: &[BlockAction<'_>]) -> Result<(), Stat
         prev_coord = Some(curr_coord);
 
         total_opaque_bytes = total_opaque_bytes.saturating_add(action.opaque_bytes.len() as u64);
-        if total_opaque_bytes > u64::from(BLOCK_OPAQUE_BYTES_MAX) {
+        if total_opaque_bytes > u64::from(limit) {
             return Err(StateError::BlockOpaqueBytesExceeded {
                 block_opaque_bytes: total_opaque_bytes,
-                limit_bytes: BLOCK_OPAQUE_BYTES_MAX,
+                limit_bytes: limit,
             });
         }
     }
 
-    assert!(total_opaque_bytes <= u64::from(BLOCK_OPAQUE_BYTES_MAX));
+    assert!(total_opaque_bytes <= u64::from(limit));
     assert!(actions.is_empty() == prev_coord.is_none());
     Ok(())
 }
 
 fn batch_contains_digest(batch: &BlockParseBatch<'_>, digest: &KeyDigest) -> bool {
-    assert!(batch.accepted_count <= BLOCK_VALID_KEYS_MAX);
+    assert!(batch.accepted_count <= ZIP218_BLOCK_ACTIONS_MAX);
     for idx in 0..batch.accepted_count {
         let (existing, _) = batch.accepted[u32_to_usize(idx)]
             .expect("batch slot below accepted_count must be populated");

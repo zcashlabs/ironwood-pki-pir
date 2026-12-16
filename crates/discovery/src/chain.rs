@@ -1,5 +1,5 @@
 //! Regtest node ingestion adapter (`ChainBlockSource`), `InMemoryRegtestChain` for local E2E
-//! runs, and `RegtestJsonRpcSource` designed for Roman's NU9 per-Ironwood-action `opaque_bytes`.
+//! runs, and `RegtestJsonRpcSource` for verbose NU9 blocks with Ironwood delivery vectors.
 
 use ironwood_pki_protocol::{
     ACTION_OPAQUE_BYTES_MAX, ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX, hex32,
@@ -246,8 +246,7 @@ impl ChainBlockSource for InMemoryRegtestChain {
     }
 }
 
-/// Concrete Zcash/Zebra JSON-RPC adapter targeting NU9 regtest nodes exposing per-Ironwood-action
-/// `opaque_bytes`.
+/// Reads NU9 Ironwood delivery vectors or legacy per-action fields from a regtest node.
 #[derive(Clone)]
 pub struct RegtestJsonRpcSource {
     endpoint_url: String,
@@ -304,6 +303,8 @@ impl RegtestJsonRpcSource {
             ));
         }
         let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| DiscoveryError::ChainSource(err.to_string()))?;
         assert!(!endpoint_url.is_empty());
@@ -317,11 +318,13 @@ impl RegtestJsonRpcSource {
     }
 
     /// Executes a single JSON-RPC call and returns its `result` value.
-    async fn rpc_call(&self, method: &str, params: Value) -> Result<Value, DiscoveryError> {
-        assert!(!method.is_empty());
+    pub async fn rpc_call(&self, method: &str, params: Value) -> Result<Value, DiscoveryError> {
+        if method.is_empty() {
+            return Err(DiscoveryError::ChainSource("empty RPC method".into()));
+        }
         assert!(!self.endpoint_url.is_empty());
         let body = json!({
-            "jsonrpc": "1.0",
+            "jsonrpc": "2.0",
             "id": "ironwood-discovery",
             "method": method,
             "params": params,
@@ -330,7 +333,7 @@ impl RegtestJsonRpcSource {
         if let Some((user, pass)) = &self.basic_auth {
             req = req.basic_auth(user, Some(pass));
         }
-        let resp = req
+        let mut resp = req
             .send()
             .await
             .map_err(|err| DiscoveryError::ChainSource(err.to_string()))?;
@@ -340,17 +343,33 @@ impl RegtestJsonRpcSource {
                 resp.status()
             )));
         }
-        let parsed: Value = resp
-            .json()
+        // Verbose blocks include both transaction hex and expanded action fields.
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
+            .map_err(|err| DiscoveryError::ChainSource(err.to_string()))?
+        {
+            if bytes.len() + chunk.len() > 32 * 1024 * 1024 {
+                return Err(DiscoveryError::ChainSource("oversize RPC reply".into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let mut parsed: Value = serde_json::from_slice(&bytes)
             .map_err(|err| DiscoveryError::ChainSource(err.to_string()))?;
+        if parsed["id"] != body["id"] {
+            return Err(DiscoveryError::ChainSource("unexpected RPC id".into()));
+        }
         if !parsed["error"].is_null() {
             return Err(DiscoveryError::ChainSource(format!(
                 "RPC {method} error: {}",
                 parsed["error"]
             )));
         }
-        Ok(parsed["result"].clone())
+        parsed
+            .get_mut("result")
+            .map(Value::take)
+            .ok_or_else(|| DiscoveryError::ChainSource(format!("RPC {method} missing result")))
     }
 
     /// Async version of `tip_height()` calling `getblockcount`.
@@ -373,8 +392,13 @@ impl RegtestJsonRpcSource {
         let block_hash_hex = hash_val.as_str().ok_or_else(|| {
             DiscoveryError::ChainSource("getblockhash did not return string".to_string())
         })?;
-        let block_val = self.rpc_call("getblock", json!([block_hash_hex, 2])).await?;
+        let block_val = self
+            .rpc_call("getblock", json!([block_hash_hex, 2]))
+            .await?;
         let parsed = parse_rpc_block_json(&block_val)?;
+        if parsed.block_hash != rpc_display_hash(block_hash_hex)? {
+            return Err(DiscoveryError::ChainSource("RPC block hash changed".into()));
+        }
         if parsed.height != height {
             return Err(DiscoveryError::InvalidHeight {
                 expected_height: height,
@@ -422,8 +446,8 @@ impl ChainBlockSource for RegtestJsonRpcSource {
 
 /// Parses a `getblock(hash, 2)` JSON object into canonical non-coinbase `BlockActions`.
 ///
-/// Coinbase transaction `tx[0]` is skipped per NU9 consensus rules. Non-coinbase transactions
-/// expose Ironwood actions under `ironwood.actions` (or `actions`) with hex `opaque_bytes`.
+/// Reject a delivery-bearing coinbase and check each delivery vector against its digest.
+/// Legacy nodes can also supply per-action `opaque_bytes` without a bundle variant.
 pub fn parse_rpc_block_json(block_json: &Value) -> Result<BlockActions, DiscoveryError> {
     let height_raw = block_json["height"].as_u64().ok_or_else(|| {
         DiscoveryError::ChainSource("block JSON missing integer height".to_string())
@@ -431,10 +455,15 @@ pub fn parse_rpc_block_json(block_json: &Value) -> Result<BlockActions, Discover
     let height = u32::try_from(height_raw)
         .map_err(|_| DiscoveryError::ChainSource("block height exceeds u32::MAX".to_string()))?;
     let block_hash = parse_rpc_hash_field(block_json, "hash", false)?;
-    let prev_block_hash = parse_rpc_hash_field(block_json, "previousblockhash", true)?;
-    let txs = block_json["tx"].as_array().ok_or_else(|| {
-        DiscoveryError::ChainSource("block JSON missing tx array".to_string())
-    })?;
+    let prev_block_hash = parse_rpc_hash_field(block_json, "previousblockhash", height == 0)?;
+    let txs = block_json["tx"]
+        .as_array()
+        .ok_or_else(|| DiscoveryError::ChainSource("block JSON missing tx array".to_string()))?;
+    if txs.is_empty() || !txs.iter().all(Value::is_object) {
+        return Err(DiscoveryError::ChainSource(
+            "expected verbose transactions".into(),
+        ));
+    }
     if txs.len() > u32_to_usize(RPC_BLOCK_TXS_MAX) {
         return Err(DiscoveryError::ChainSource(
             "block tx count exceeds RPC_BLOCK_TXS_MAX".to_string(),
@@ -445,6 +474,9 @@ pub fn parse_rpc_block_json(block_json: &Value) -> Result<BlockActions, Discover
     for (tx_idx_usize, tx) in txs.iter().enumerate() {
         // NU9 consensus forbids opaque_bytes in coinbase (tx_index == 0).
         if tx_idx_usize == 0 {
+            if has_delivery_fields(&tx["ironwood"]) {
+                return Err(DiscoveryError::ChainSource("coinbase delivery".into()));
+            }
             continue;
         }
         parse_rpc_tx_actions(tx_idx_usize as u32, tx, &mut actions)?;
@@ -476,19 +508,42 @@ fn parse_rpc_hash_field(
             "block JSON missing {field}"
         )));
     };
-    let lower = raw.to_ascii_lowercase();
-    let hash = hex32::decode_hex32(&lower, field)?;
-    assert!(hash.len() == 32);
+    rpc_display_hash(raw)
+}
+
+/// RPC displays block hashes and txids in reverse of protocol byte order.
+pub fn rpc_display_hash(raw: &str) -> Result<[u8; 32], DiscoveryError> {
+    let mut hash = hex32::decode_hex32(&raw.to_ascii_lowercase(), "RPC hash")?;
+    hash.reverse();
     Ok(hash)
 }
 
-/// Extracts non-empty `opaque_bytes` from one non-coinbase transaction's Ironwood actions.
+fn has_delivery_fields(iw: &Value) -> bool {
+    ["vDelivery", "deliveryLen", "ironwood_delivery_digest"]
+        .iter()
+        .any(|key| iw.get(key).is_some())
+        || iw.get("bundleVariant").is_some_and(|variant| variant != 0)
+}
+
+/// Extracts non-empty delivery entries from one non-coinbase transaction.
 fn parse_rpc_tx_actions(
     tx_index: u32,
     tx_json: &Value,
     out: &mut Vec<BlockAction>,
 ) -> Result<(), DiscoveryError> {
     assert!(tx_index >= 1);
+    if let Some(iw) = tx_json.get("ironwood")
+        && has_delivery_fields(iw)
+    {
+        for (index, opaque_bytes) in rpc_delivery(iw)?.into_iter().enumerate() {
+            out.push(BlockAction {
+                tx_index,
+                action_index: index as u32,
+                opaque_bytes,
+            });
+        }
+        return Ok(());
+    }
     let actions_opt = tx_json
         .get("ironwood")
         .and_then(|iw| iw.get("actions"))
@@ -525,4 +580,36 @@ fn parse_rpc_tx_actions(
     }
     assert!(actions_arr.len() <= u32_to_usize(RPC_TX_ACTIONS_MAX));
     Ok(())
+}
+
+/// Check action alignment and the digest from the trusted full node before indexing.
+pub fn rpc_delivery(iw: &Value) -> Result<Vec<Vec<u8>>, DiscoveryError> {
+    let invalid = || DiscoveryError::ChainSource("invalid Ironwood delivery bundle".into());
+    let len = iw["deliveryLen"].as_u64().ok_or_else(invalid)?;
+    let entries = iw["vDelivery"].as_array().ok_or_else(invalid)?;
+    let count = iw["actions"].as_array().ok_or_else(invalid)?.len();
+    if iw["bundleVariant"] != 2
+        || !(1..=u64::from(ACTION_OPAQUE_BYTES_MAX)).contains(&len)
+        || entries.len() != count
+        || count == 0
+        || count > ZIP218_BLOCK_ACTIONS_MAX as usize
+    {
+        return Err(invalid());
+    }
+    let entries = entries
+        .iter()
+        .map(|value| {
+            let raw = value
+                .as_str()
+                .filter(|s| s.len() == 2 * len as usize)
+                .ok_or_else(invalid)?;
+            hex::decode(raw).map_err(|_| invalid())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let slices = entries.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let digest = ironwood_pki_protocol::ironwood_delivery_digest_from_entries(len as u32, &slices)?;
+    if iw["ironwood_delivery_digest"] != hex::encode(digest) {
+        return Err(invalid());
+    }
+    Ok(entries)
 }
