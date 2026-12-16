@@ -154,7 +154,9 @@ self-registration once funded.
   its own key immediately after receiving funds risks timing correlation
   between the funding transaction and the `ZKR1` registration. Wallets
   performing self-registration SHOULD wait a random delay (recommended: 10 to
-  100 blocks) before broadcasting a dedicated shielded registration bundle.
+  100 blocks, or about 4 to 42 minutes at ZIP 218's 25-second target block
+  spacing [^zip-0218]) before broadcasting a dedicated shielded registration
+  bundle.
 * **Batch composition.** Sorting distinct keys in ascending order of
   $\underline{\mathsf{D}}$ inside a benefactor batch avoids leaking queue
   arrival order on-chain, though an untrusted relay can still record timing
@@ -249,10 +251,11 @@ After a wallet's `ZKR1` registration transaction is broadcast (either via a
 benefactor relay or self-registration):
 
 1. The wallet MUST continue using `req-pqek` payment requests until the
-   registration block reaches confirmation depth. RECOMMENDED thresholds are
-   at least **10 confirmations** for everyday mobile short QR display and
-   **1,000 confirmations** (`FINALITY_DEPTH_BLOCKS` in [^pki-pir]) before
-   printing or engraving permanent physical signage.
+   registration block reaches confirmation depth. RECOMMENDED thresholds at
+   ZIP 218's 25-second target block spacing [^zip-0218] are at least **10
+   confirmations** (~4.2 minutes) for everyday mobile short QR display and
+   **1,000 confirmations** (~6.9 hours, `FINALITY_DEPTH_BLOCKS` in [^pki-pir])
+   before printing or engraving permanent physical signage.
 2. Once confirmed, the wallet determines its `rank_index` from the canonical
    chain or `/registry/v1/map` and performs one self-check lookup against
    `/registry/v1` verifying that the returned entry satisfies
@@ -425,6 +428,8 @@ optional Axum `/relay/v1` router is maintained in `crates/relay` of:
 [^rfc-9474]: [RFC 9474: RSA Blind Signatures](https://www.rfc-editor.org/rfc/rfc9474.html)
 
 [^rfc-9576]: [RFC 9576: The Privacy Pass Architecture](https://www.rfc-editor.org/rfc/rfc9576.html)
+
+[^zip-0218]: [ZIP 218: 25-second Block Target Spacing](zip-0218.md)
 
 [^zip-0321]: [ZIP 321: Payment Request URIs](zip-0321.rst)
 

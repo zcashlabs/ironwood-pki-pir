@@ -22,7 +22,7 @@ pub const FULL_BATCH_ENVELOPE_BURN_ZAT: u64 =
 
 // --- Wallet confirmation and delay bounds (ZIP-XXXY §1) ---
 
-/// Minimum confirmations (~12.5 min @ 75s blocks) before displaying an everyday 79-byte short QR.
+/// Minimum confirmations (~4.2 min @ 25s blocks, ZIP 218) before displaying an everyday 79 B QR.
 pub const SHORT_ADDRESS_CONFIRMATIONS_MIN: u32 = 10;
 
 /// Minimum confirmations matching ZIP-XXXX finality depth for permanently printed/engraved QRs.
@@ -34,7 +34,7 @@ pub const GIFT_SWEEP_CONFIRMATIONS_MIN: u32 = 10;
 /// Minimum random block delay before shielded self-registration after receiving funds.
 pub const SELF_REG_DELAY_BLOCKS_MIN: u32 = 10;
 
-/// Maximum random block delay (~2 hours) before shielded self-registration.
+/// Maximum random block delay (~42 min @ 25s blocks, ZIP 218) before shielded self-registration.
 pub const SELF_REG_DELAY_BLOCKS_MAX: u32 = 100;
 
 // --- Benefactor relay bounds (statically allocated at startup, ZIP-XXXY §1) ---

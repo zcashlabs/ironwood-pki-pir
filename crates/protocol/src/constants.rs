@@ -71,7 +71,7 @@ pub const DELIVERY_ENTRY_HASH_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnDlvEHash";
 pub const DELIVERY_DIGEST_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnDlvrHash";
 /// Maximum `ZKR1` registration actions batched into one NU9 Ironwood bundle.
 pub const BUNDLE_REGISTRATION_ACTIONS_MAX: u32 = 8;
-/// Consensus per-block cap on opaque bytes (`32 KiB/block`: <= 27 keys/block, <= 13.78 GB/yr).
+/// Optional per-block `ZKR1` cap (`32 KiB/block`: <= 27 keys/blk, <= 41.3 GB/yr @ 25s).
 pub const BLOCK_OPAQUE_BYTES_MAX: u32 = 32_768;
 /// Consensus unconditional burn per opaque byte in zatoshis (~0.00095 ZEC/key).
 pub const OPAQUE_BYTE_BURN_ZAT: u64 = 80;
@@ -135,7 +135,7 @@ pub const P8_QUERY_REPLY_BYTES: u32 = 10_292;
 
 /// Confirmations behind chain tip before anchoring (absorbs routine 1-block tip races).
 pub const CONFIRMATION_DEPTH_BLOCKS: u32 = 2;
-/// Unconditional deterministic publication cadence in blocks (~5 min at 75 s blocks).
+/// Unconditional deterministic publication cadence in blocks (`100 s` at 25 s blocks, ZIP 218).
 pub const PUBLISH_INTERVAL_BLOCKS: u32 = 4;
 /// Finality depth matching Zebra `MAX_BLOCK_REORG_HEIGHT` (sealed tables are genuinely final).
 pub const FINALITY_DEPTH_BLOCKS: u32 = 1_000;

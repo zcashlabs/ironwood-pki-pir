@@ -391,8 +391,9 @@ height so independent publishers cannot diverge.
 
 ## Publication cadence, finality, and reorganizations
 
-Let `CONFIRMATION_DEPTH_BLOCKS = 2`, `PUBLISH_INTERVAL_BLOCKS = 4`, and
-`FINALITY_DEPTH_BLOCKS = 1000`.
+Let `CONFIRMATION_DEPTH_BLOCKS = 2` (50 seconds at ZIP 218's 25-second target
+block spacing [^zip-0218]), `PUBLISH_INTERVAL_BLOCKS = 4` (100 seconds), and
+`FINALITY_DEPTH_BLOCKS = 1000` (about 6.9 hours).
 
 * **Anchor height.** Given chain tip height $h_{\text{tip}} \ge \mathsf{activation\_height} + 2$,
   the anchor height is $h_{\text{anchor}} = h_{\text{tip}} - 2$.
