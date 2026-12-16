@@ -51,6 +51,24 @@ pub const REGISTRATION_HEADER_BYTES: u32 = 4;
 pub const REGISTRATION_ACTION_BYTES: u32 = 1_188;
 /// NU9 consensus per-Ironwood-action cap on `opaque_bytes` (room for ML-KEM-1024 + metadata).
 pub const ACTION_OPAQUE_BYTES_MAX: u32 = 2_048;
+/// Alias matching `draft-valargroup-ironwood-delivery-field` `MAX_DELIVERY_LEN`.
+pub const MAX_DELIVERY_LEN: u32 = ACTION_OPAQUE_BYTES_MAX;
+/// ZIP 248 Ironwood `bundleType` identifier.
+pub const IRONWOOD_BUNDLE_TYPE: u32 = 4;
+/// Regtest placeholder `bundleVariant` for the NU9 Ironwood delivery bundle.
+pub const IRONWOOD_DELIVERY_VARIANT_REGTEST: u32 = 2;
+/// Regtest placeholder NU9 consensus branch ID from `draft-valargroup-ironwood-delivery-field`.
+pub const NU9_BRANCH_ID_REGTEST: u32 = 0x3d9f_4c21;
+/// ZIP 218 per-block Ironwood action limit (`OrchardProtocolBlockActionLimit`).
+pub const ZIP218_BLOCK_ACTIONS_MAX: u32 = 330;
+/// Worst-case NU9 delivery bytes per block under ZIP 218 (`330 * 2,048 = 675,840 B`).
+pub const ZIP218_BLOCK_DELIVERY_BYTES_MAX: u32 = ZIP218_BLOCK_ACTIONS_MAX * MAX_DELIVERY_LEN;
+/// ZIP 317 Revision 4 delivery fee chunk size in bytes (matches ZIP 231 memo chunk size).
+pub const ZIP317_DELIVERY_CHUNK_BYTES: u32 = 272;
+/// BLAKE2b-256 16-byte personalization for hashing one `vDelivery[i]` entry.
+pub const DELIVERY_ENTRY_HASH_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnDlvEHash";
+/// BLAKE2b-256 16-byte personalization for `ironwood_delivery_digest`.
+pub const DELIVERY_DIGEST_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnDlvrHash";
 /// Maximum `ZKR1` registration actions batched into one NU9 Ironwood bundle.
 pub const BUNDLE_REGISTRATION_ACTIONS_MAX: u32 = 8;
 /// Consensus per-block cap on opaque bytes (`32 KiB/block`: <= 27 keys/block, <= 13.78 GB/yr).
@@ -82,7 +100,10 @@ pub const DISCOVERY_ROW_ENTRIES_BYTES: u32 = 7_896;
 /// Mandatory trailing zero-padding byte count per discovery row (`8,192 - 7,896 = 296`).
 pub const DISCOVERY_ROW_PADDING_BYTES: u32 = 296;
 /// Number of consecutive blocks indexed into one discovery PIR epoch table.
-pub const DISCOVERY_EPOCH_BLOCKS: u32 = 128;
+///
+/// Sized for ZIP 218 (`330` Ironwood actions/block): `32 * 330 = 10,560` worst-case actions/epoch
+/// stays well below one `32 MiB` P8 table's `28,672` slots (`4,096 * 7`, ~2.58 avg entries/row).
+pub const DISCOVERY_EPOCH_BLOCKS: u32 = 32;
 
 // --- Fixed PKI PIR table geometry (native P8 reinspiring profile: 32 MiB raw) ---
 
@@ -197,7 +218,14 @@ const_assert!(
 const_assert!(DISCOVERY_ROW_ENTRIES_BYTES <= ROW_BYTES);
 const_assert!(DISCOVERY_ROW_PADDING_BYTES == ROW_BYTES - DISCOVERY_ROW_ENTRIES_BYTES);
 const_assert!(DISCOVERY_ROW_PADDING_BYTES == 296);
-const_assert!(DISCOVERY_EPOCH_BLOCKS > 0);
+const_assert!(DISCOVERY_EPOCH_BLOCKS == 32);
+const_assert!(
+    DISCOVERY_EPOCH_BLOCKS * ZIP218_BLOCK_ACTIONS_MAX
+        <= TABLE_ROWS_COUNT * DISCOVERY_ROW_ENTRIES_COUNT_MAX
+);
+const_assert!(MAX_DELIVERY_LEN == ACTION_OPAQUE_BYTES_MAX);
+const_assert!(ZIP218_BLOCK_DELIVERY_BYTES_MAX == 675_840);
+const_assert!(ZIP317_DELIVERY_CHUNK_BYTES == 272);
 const_assert!(TABLE_ROWS_COUNT.is_power_of_two());
 
 // --- Additional structural compile-time invariants ---

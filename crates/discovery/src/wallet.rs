@@ -13,6 +13,10 @@ use crate::error::DiscoveryError;
 /// Domain separator for deriving a hybrid Ironwood PQ note key binding off-chain `(d, pk_d)`,
 /// `ek_digest`, and the ML-KEM-768 shared secret.
 pub const HYBRID_NOTE_KEY_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/hybrid-note-key\0";
+/// Domain separator for action-bound hybrid note keys binding full `vDelivery[i]`, `ephemeralKey`,
+/// `cmx`, ECDH shared secret, and ML-KEM-768 shared secret (NU9 delivery ZIP).
+pub const HYBRID_BOUND_NOTE_KEY_DOMAIN: &[u8] =
+    b"zcash/ironwood/discovery/v1/bound-hybrid-note-key\0";
 /// Length of an ML-KEM-768 FIPS 203 decapsulation seed (`d || z`) in bytes.
 pub const ML_KEM_SEED_BYTES: u32 = 64;
 
@@ -177,6 +181,62 @@ pub fn derive_hybrid_note_key(
     hasher.update(diversifier);
     hasher.update(pk_d);
     hasher.update(ek_digest.as_bytes());
+    hasher.update(kem_shared_secret);
+    hasher.finalize().into()
+}
+
+/// Generates a genuine ML-KEM-768 ciphertext encapsulated to a fresh throwaway keypair for
+/// non-payment/dummy/legacy actions in an equal-length NU9 delivery bundle.
+///
+/// Uniform random bytes are statistically distinguishable from real ML-KEM-768 ciphertexts
+/// (TVD >= 0.80 due to `q = 3,329` rounding to 10 bits), so dummy outputs MUST use genuine
+/// encapsulations (`draft-valargroup-ironwood-delivery-field`).
+pub fn dummy_ml_kem_delivery_ciphertext()
+-> Result<[u8; KEM_CIPHERTEXT_BYTES as usize], DiscoveryError> {
+    let mut throwaway_seed = [0u8; ML_KEM_SEED_BYTES as usize];
+    getrandom::getrandom(&mut throwaway_seed)
+        .map_err(|err| DiscoveryError::MlKem(err.to_string()))?;
+    let dk = DecapsulationKey::<MlKem768>::from_seed(Seed::from(throwaway_seed));
+    let (ct, _ss) = dk.encapsulation_key().encapsulate();
+    let ct_bytes: [u8; KEM_CIPHERTEXT_BYTES as usize] = ct
+        .as_slice()
+        .try_into()
+        .expect("ML-KEM-768 ciphertext equals 1,088 bytes");
+    assert!(ct_bytes.len() == u32_to_usize(KEM_CIPHERTEXT_BYTES));
+    assert!(throwaway_seed.len() == u32_to_usize(ML_KEM_SEED_BYTES));
+    Ok(ct_bytes)
+}
+
+/// Derives an action-bound hybrid Ironwood note key binding the full `vDelivery[i]` entry bytes,
+/// `ephemeral_key`, `cmx`, ECDH shared secret, and ML-KEM-768 shared secret so a copied or
+/// misdelivered entry fails decryption (NU9 delivery ZIP §Wallet guidance).
+#[allow(clippy::too_many_arguments)]
+pub fn derive_bound_hybrid_note_key(
+    genesis_hash: &[u8; 32],
+    diversifier: &[u8; DIVERSIFIER_BYTES as usize],
+    pk_d: &[u8; PK_D_BYTES as usize],
+    ek_digest: &KeyDigest,
+    delivery_entry: &[u8],
+    ephemeral_key: &[u8; 32],
+    cmx: &[u8; 32],
+    ecdh_shared_secret: &[u8; 32],
+    kem_shared_secret: &[u8; KEM_SHARED_SECRET_BYTES as usize],
+) -> [u8; 32] {
+    assert!(HYBRID_BOUND_NOTE_KEY_DOMAIN.ends_with(b"\0"));
+    assert!(!delivery_entry.is_empty());
+
+    let entry_len_le = (delivery_entry.len() as u64).to_le_bytes();
+    let mut hasher = Sha256::new();
+    hasher.update(HYBRID_BOUND_NOTE_KEY_DOMAIN);
+    hasher.update(genesis_hash);
+    hasher.update(diversifier);
+    hasher.update(pk_d);
+    hasher.update(ek_digest.as_bytes());
+    hasher.update(entry_len_le);
+    hasher.update(delivery_entry);
+    hasher.update(ephemeral_key);
+    hasher.update(cmx);
+    hasher.update(ecdh_shared_secret);
     hasher.update(kem_shared_secret);
     hasher.finalize().into()
 }

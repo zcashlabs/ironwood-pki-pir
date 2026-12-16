@@ -25,6 +25,7 @@ ironwood-pki-relay = { path = "crates/relay" }
 ironwood-pki-discovery = { path = "crates/discovery" }
 
 # Cryptography, encoding, and serialization.
+blake2b_simd = "1.0"
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"

@@ -3,12 +3,13 @@
 //! and inclusive `h_common` truncate-and-replay reorg recovery.
 
 use ironwood_pki_protocol::{
-    BLOCK_OPAQUE_BYTES_MAX, BLOCK_STATE_RING_SLOTS_COUNT, DISCOVERY_ACTION_BYTES,
-    DISCOVERY_ENTRY_BYTES, DISCOVERY_EPOCH_BLOCKS, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
-    FINALITY_DEPTH_BLOCKS, REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT,
-    TableState, const_assert, decode_discovery_row, discovery_epoch_id, discovery_row_index,
-    encode_discovery_row, parse_discovery_action, sha256_bytes, u32_to_usize, usize_to_u32,
-    verify_discovery_table_zero_padding, DiscoveryActionOutcome, DiscoveryEntry,
+    BLOCK_STATE_RING_SLOTS_COUNT, DISCOVERY_ACTION_BYTES, DISCOVERY_ENTRY_BYTES,
+    DISCOVERY_EPOCH_BLOCKS, DISCOVERY_ROW_ENTRIES_COUNT_MAX, FINALITY_DEPTH_BLOCKS,
+    REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT, TableState,
+    ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX, const_assert, decode_discovery_row,
+    discovery_epoch_id, discovery_row_index, encode_discovery_row, parse_discovery_action,
+    sha256_bytes, u32_to_usize, usize_to_u32, verify_discovery_table_zero_padding,
+    DiscoveryActionOutcome, DiscoveryEntry,
 };
 use sha2::{Digest, Sha256};
 
@@ -16,19 +17,19 @@ use crate::chain::{BlockAction, ChainBlockSource, validate_block_actions};
 use crate::error::DiscoveryError;
 use crate::map::DiscoveryEpochDescriptor;
 
-/// Maximum valid `ZKD1` actions fitting in one `32 KiB` NU9 block (`32,768 / 1,120`).
-pub const DISCOVERY_ACTIONS_PER_BLOCK_MAX: u32 = 29;
-/// Maximum `ZKD1` entries that can arrive across one 128-block discovery epoch (`128 * 29`).
+/// Maximum valid `ZKD1` actions per NU9 block under ZIP 218 (`330` Ironwood actions/block).
+pub const DISCOVERY_ACTIONS_PER_BLOCK_MAX: u32 = ZIP218_BLOCK_ACTIONS_MAX;
+/// Maximum `ZKD1` entries that can arrive across one 32-block discovery epoch (`32 * 330`).
 pub const DISCOVERY_EPOCH_ENTRIES_MAX: u32 =
     DISCOVERY_EPOCH_BLOCKS * DISCOVERY_ACTIONS_PER_BLOCK_MAX;
 /// Domain separator for the sequential discovery `running_hash`.
 pub const DISCOVERY_RUNNING_HASH_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/hash\0";
 
-const_assert!(DISCOVERY_ACTIONS_PER_BLOCK_MAX * DISCOVERY_ACTION_BYTES <= BLOCK_OPAQUE_BYTES_MAX);
 const_assert!(
-    (DISCOVERY_ACTIONS_PER_BLOCK_MAX + 1) * DISCOVERY_ACTION_BYTES > BLOCK_OPAQUE_BYTES_MAX
+    DISCOVERY_ACTIONS_PER_BLOCK_MAX * DISCOVERY_ACTION_BYTES <= ZIP218_BLOCK_DELIVERY_BYTES_MAX
 );
-const_assert!(DISCOVERY_EPOCH_ENTRIES_MAX == 3_712);
+const_assert!(DISCOVERY_EPOCH_ENTRIES_MAX == 10_560);
+const_assert!(DISCOVERY_EPOCH_ENTRIES_MAX <= TABLE_ROWS_COUNT * DISCOVERY_ROW_ENTRIES_COUNT_MAX);
 const_assert!(BLOCK_STATE_RING_SLOTS_COUNT == FINALITY_DEPTH_BLOCKS + 1);
 
 /// Computes the initial all-zero discovery `running_hash`.
@@ -446,7 +447,8 @@ impl DiscoveryStateMachine {
         assert!(epoch_id < self.config.epochs_capacity_max);
         let epoch = &self.epochs[u32_to_usize(epoch_id)];
         let cap = u32_to_usize(DISCOVERY_ACTIONS_PER_BLOCK_MAX);
-        let mut row_deltas: [(u32, u8); DISCOVERY_ACTIONS_PER_BLOCK_MAX as usize] = [(0, 0); 29];
+        let mut row_deltas: [(u32, u8); DISCOVERY_ACTIONS_PER_BLOCK_MAX as usize] =
+            [(0, 0); DISCOVERY_ACTIONS_PER_BLOCK_MAX as usize];
         let mut tracked_rows: usize = 0;
         let mut planned: u32 = 0;
 

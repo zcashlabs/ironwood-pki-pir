@@ -83,4 +83,12 @@ pub enum ProtocolError {
     /// Map document failed genesis hash, anchor hash, or 4-block tick freshness validation.
     #[error("stale or mismatched map document: {reason}")]
     MapFreshnessError { reason: &'static str },
+
+    /// NU9 Ironwood delivery length violated `1 <= delivery_len <= MAX_DELIVERY_LEN`.
+    #[error("invalid NU9 delivery length {delivery_len} (must be 1..=2048)")]
+    InvalidDeliveryLength { delivery_len: u32 },
+
+    /// NU9 Ironwood delivery bundle contained zero actions or mismatched entry lengths.
+    #[error("invalid NU9 delivery bundle: {reason}")]
+    InvalidDeliveryBundle { reason: &'static str },
 }

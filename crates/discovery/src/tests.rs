@@ -6,10 +6,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ironwood_pki_protocol::{
-    ACTION_OPAQUE_BYTES_MAX, BLOCK_OPAQUE_BYTES_MAX, DISCOVERY_EPOCH_BLOCKS,
-    DISCOVERY_ROW_ENTRIES_COUNT_MAX, FINALITY_DEPTH_BLOCKS, KEM_CIPHERTEXT_BYTES,
-    P8_PUBLIC_SETUP_BYTES, SessionId, TABLE_BYTES, TableState, channel_tag,
-    encode_discovery_action, encode_registration_action, first_contact_tag, u32_to_usize,
+    ACTION_OPAQUE_BYTES_MAX, DISCOVERY_EPOCH_BLOCKS, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
+    FINALITY_DEPTH_BLOCKS, KEM_CIPHERTEXT_BYTES, P8_PUBLIC_SETUP_BYTES, SessionId, TABLE_BYTES,
+    TableState, channel_tag, encode_discovery_action, encode_registration_action,
+    first_contact_tag, u32_to_usize,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -150,7 +150,7 @@ fn state_machine_reorg_inclusive_h_common_restores_entries_overflow_and_hash() {
 
 #[test]
 fn state_machine_rejects_reorg_beyond_finality_and_negative_inputs() {
-    let config = DiscoveryConfig::new(TEST_GENESIS, 1, 10);
+    let config = DiscoveryConfig::new(TEST_GENESIS, 1, 36);
     let mut state = DiscoveryStateMachine::new(config);
     for h in 0..=(FINALITY_DEPTH_BLOCKS + DISCOVERY_EPOCH_BLOCKS + 5) {
         state.ingest_block(h, [h as u8; 32], &[]).unwrap();
@@ -198,14 +198,14 @@ fn state_machine_rejects_reorg_beyond_finality_and_negative_inputs() {
     ));
 
     let mut over_block = Vec::new();
-    for i in 0..17u32 {
+    let over_count = ironwood_pki_protocol::ZIP218_BLOCK_ACTIONS_MAX + 1;
+    for i in 0..over_count {
         over_block.push(BlockAction {
             tx_index: 1 + i,
             action_index: 0,
             opaque_bytes: vec![0u8; u32_to_usize(ACTION_OPAQUE_BYTES_MAX)],
         });
     }
-    const { assert!((17 * ACTION_OPAQUE_BYTES_MAX) > BLOCK_OPAQUE_BYTES_MAX) };
     assert!(matches!(
         validate_block_actions(1, &over_block),
         Err(DiscoveryError::BlockOpaqueBytesExceeded { .. })
@@ -391,7 +391,7 @@ async fn send_req(
 
 #[tokio::test]
 async fn host_rejects_mismatched_session_catchup_and_final_epoch_mutation() {
-    let config = DiscoveryConfig::new(TEST_GENESIS, 1, 10);
+    let config = DiscoveryConfig::new(TEST_GENESIS, 1, 36);
     let mut state = DiscoveryStateMachine::new(config);
     let engine = DiscoveryPirEngine::mock(TEST_GENESIS);
     let host = Arc::new(DiscoveryPirHost::new(engine.clone()));
@@ -680,4 +680,74 @@ async fn discovery_client_rejects_oversized_http_map_body() {
         Err(DiscoveryError::HttpClient(_))
     ));
     server.abort();
+}
+
+#[test]
+fn dummy_ml_kem_ciphertext_and_bound_hybrid_kdf_properties() {
+    let dummy_a = crate::wallet::dummy_ml_kem_delivery_ciphertext().unwrap();
+    let dummy_b = crate::wallet::dummy_ml_kem_delivery_ciphertext().unwrap();
+    assert_eq!(dummy_a.len(), 1_088);
+    assert_ne!(dummy_a, dummy_b);
+
+    let bob = IronwoodWalletIdentity::from_seed([0xA1; 11], [0xB2; 32], [0xC3; 64]).unwrap();
+    let digest = bob.ek_digest(&TEST_GENESIS);
+    let entry = [0x42u8; 1_120];
+    let epk = [0x11u8; 32];
+    let cmx = [0x22u8; 32];
+    let ecdh_ss = [0x33u8; 32];
+    let kem_ss = [0x44u8; 32];
+
+    let k_base = crate::wallet::derive_bound_hybrid_note_key(
+        &TEST_GENESIS,
+        &bob.diversifier,
+        &bob.pk_d,
+        &digest,
+        &entry,
+        &epk,
+        &cmx,
+        &ecdh_ss,
+        &kem_ss,
+    );
+    let mut entry_flipped = entry;
+    entry_flipped[500] ^= 1;
+    let k_diff_entry = crate::wallet::derive_bound_hybrid_note_key(
+        &TEST_GENESIS,
+        &bob.diversifier,
+        &bob.pk_d,
+        &digest,
+        &entry_flipped,
+        &epk,
+        &cmx,
+        &ecdh_ss,
+        &kem_ss,
+    );
+    let mut epk_flipped = epk;
+    epk_flipped[0] ^= 1;
+    let k_diff_epk = crate::wallet::derive_bound_hybrid_note_key(
+        &TEST_GENESIS,
+        &bob.diversifier,
+        &bob.pk_d,
+        &digest,
+        &entry,
+        &epk_flipped,
+        &cmx,
+        &ecdh_ss,
+        &kem_ss,
+    );
+    let mut cmx_flipped = cmx;
+    cmx_flipped[0] ^= 1;
+    let k_diff_cmx = crate::wallet::derive_bound_hybrid_note_key(
+        &TEST_GENESIS,
+        &bob.diversifier,
+        &bob.pk_d,
+        &digest,
+        &entry,
+        &epk,
+        &cmx_flipped,
+        &ecdh_ss,
+        &kem_ss,
+    );
+    assert_ne!(k_base, k_diff_entry);
+    assert_ne!(k_base, k_diff_epk);
+    assert_ne!(k_base, k_diff_cmx);
 }

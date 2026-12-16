@@ -9,15 +9,16 @@ use std::sync::Arc;
 use ironwood_pki_discovery::{
     BlockAction, ChainBlockSource, DiscoveryConfig, DiscoveryPirClient, DiscoveryPirEngine,
     DiscoveryPirHost, DiscoveryStateMachine, InMemoryRegtestChain, IronwoodWalletIdentity,
-    derive_hybrid_note_key, ml_kem_encapsulate,
+    derive_bound_hybrid_note_key, dummy_ml_kem_delivery_ciphertext, ml_kem_encapsulate,
 };
 use ironwood_pki_pir::{
     HttpTransport, NativeP8Backend, PkiPirClient, QueryHost, QueryHostConfig,
 };
 use ironwood_pki_protocol::{
-    CONFIRMATION_DEPTH_BLOCKS, DiscoveryTag, KEM_CIPHERTEXT_BYTES, REGISTRATION_ACTION_BYTES,
-    SHORT_RECEIVER_BYTES, ShortReceiver, channel_tag, discovery_epoch_id, encode_discovery_action,
-    first_contact_tag,
+    CONFIRMATION_DEPTH_BLOCKS, DISCOVERY_ACTION_BYTES, DiscoveryTag, KEM_CIPHERTEXT_BYTES,
+    REGISTRATION_ACTION_BYTES, SHORT_RECEIVER_BYTES, ShortReceiver, channel_tag,
+    delivery_entry_hash, discovery_epoch_id, encode_discovery_action, first_contact_tag,
+    ironwood_delivery_digest_from_entries, verify_delivery_entry_against_digest,
 };
 use ironwood_pki_relay::{
     AdmissionProof, BenefactorRelay, ClientId, InMemoryDuplicateChecker, RELAY_HOLD_SECONDS_MAX,
@@ -46,6 +47,11 @@ struct AlicePaymentOutput {
     kem_ct: [u8; KEM_CIPHERTEXT_BYTES as usize],
     hint: [u8; 12],
     ss_alice: [u8; 32],
+    ecdh_ss: [u8; 32],
+    ephemeral_key: [u8; 32],
+    cmx: [u8; 32],
+    delivery_digest: [u8; 32],
+    dummy_sibling_hash: [u8; 32],
     note_key_alice: [u8; 32],
     next_tag_alice: DiscoveryTag,
 }
@@ -207,24 +213,50 @@ async fn alice_pay_bob(
         &parsed_short.pk_d,
         &parsed_short.digest,
     );
-    let note_key_alice = derive_hybrid_note_key(
+    let hint = [0x5Au8; 12];
+    let zkd1_payload = encode_discovery_action(fc_tag, &kem_ct, &hint);
+
+    // Equal-length NU9 bundle: action 1 carries a genuine throwaway ML-KEM-768 ciphertext.
+    let dummy_ct = dummy_ml_kem_delivery_ciphertext().expect("throwaway ML-KEM-768 ct");
+    let dummy_payload =
+        encode_discovery_action(DiscoveryTag::from_bytes([0xEE; 16]), &dummy_ct, &[0x99; 12]);
+    let delivery_digest = ironwood_delivery_digest_from_entries(
+        DISCOVERY_ACTION_BYTES,
+        &[&zkd1_payload, &dummy_payload],
+    )
+    .expect("NU9 delivery digest");
+    let dummy_sibling_hash = delivery_entry_hash(&dummy_payload).expect("dummy entry hash");
+
+    let ecdh_ss = [0x71u8; 32];
+    let ephemeral_key = [0x72u8; 32];
+    let cmx = [0x73u8; 32];
+    let note_key_alice = derive_bound_hybrid_note_key(
         &POC_GENESIS,
         &parsed_short.diversifier,
         &parsed_short.pk_d,
         &parsed_short.digest,
+        &zkd1_payload,
+        &ephemeral_key,
+        &cmx,
+        &ecdh_ss,
         &ss_alice,
     );
     let next_tag_alice = channel_tag(&POC_GENESIS, &ss_alice, 1);
-    let hint = [0x5Au8; 12];
-    let zkd1_payload = encode_discovery_action(fc_tag, &kem_ct, &hint);
 
     let payment_block = chain
-        .mine_block(vec![BlockAction {
-            tx_index: 1,
-            action_index: 0,
-            opaque_bytes: zkd1_payload.to_vec(),
-        }])
-        .expect("mine NU9 payment discovery block");
+        .mine_block(vec![
+            BlockAction {
+                tx_index: 1,
+                action_index: 0,
+                opaque_bytes: zkd1_payload.to_vec(),
+            },
+            BlockAction {
+                tx_index: 1,
+                action_index: 1,
+                opaque_bytes: dummy_payload.to_vec(),
+            },
+        ])
+        .expect("mine NU9 equal-length payment discovery bundle");
     let payment_epoch = discovery_epoch_id(payment_block.height, POC_ACTIVATION_HEIGHT)
         .expect("payment block after activation");
     AlicePaymentOutput {
@@ -234,6 +266,11 @@ async fn alice_pay_bob(
         kem_ct,
         hint,
         ss_alice,
+        ecdh_ss,
+        ephemeral_key,
+        cmx,
+        delivery_digest,
+        dummy_sibling_hash,
         note_key_alice,
         next_tag_alice,
     }
@@ -273,15 +310,30 @@ async fn end_to_end_ml_kem_768_pki_and_discovery_regtest_poc() {
     assert_eq!(recovered[0].hint, alice.hint);
     assert_eq!(recovered[0].height, alice.payment_height);
 
+    let recovered_entry =
+        encode_discovery_action(recovered[0].tag, &recovered[0].kem_ciphertext, &recovered[0].hint);
+    verify_delivery_entry_against_digest(
+        DISCOVERY_ACTION_BYTES,
+        recovered[0].action_index,
+        &recovered_entry,
+        &[alice.dummy_sibling_hash],
+        &alice.delivery_digest,
+    )
+    .expect("Bob authenticates PIR-retrieved delivery entry against txid delivery digest");
+
     let ss_bob = bob
         .decapsulate(&recovered[0].kem_ciphertext)
         .expect("Bob ML-KEM-768 decapsulate");
     assert_eq!(alice.ss_alice, ss_bob);
-    let note_key_bob = derive_hybrid_note_key(
+    let note_key_bob = derive_bound_hybrid_note_key(
         &POC_GENESIS,
         &bob.diversifier,
         &bob.pk_d,
         &bob_digest,
+        &recovered_entry,
+        &alice.ephemeral_key,
+        &alice.cmx,
+        &alice.ecdh_ss,
         &ss_bob,
     );
     assert_eq!(alice.note_key_alice, note_key_bob);

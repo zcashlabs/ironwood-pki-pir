@@ -286,11 +286,11 @@ fn discovery_tags_epochs_and_row_index() {
     assert_eq!(DiscoveryTag::from_hex(&hex_str), Ok(tag_base));
     assert!(DiscoveryTag::from_hex(&hex_str.to_uppercase()).is_err());
 
-    // Epoch math and deterministic row mapping in 0..4,096.
+    // Epoch math (DISCOVERY_EPOCH_BLOCKS = 32) and deterministic row mapping in 0..4,096.
     assert_eq!(discovery_epoch_id(99, 100), None);
     assert_eq!(discovery_epoch_id(100, 100), Some(0));
-    assert_eq!(discovery_epoch_id(227, 100), Some(0));
-    assert_eq!(discovery_epoch_id(228, 100), Some(1));
+    assert_eq!(discovery_epoch_id(131, 100), Some(0));
+    assert_eq!(discovery_epoch_id(132, 100), Some(1));
 
     let row_e0 = discovery_row_index(&genesis_a, 0, tag_base);
     let row_e1 = discovery_row_index(&genesis_a, 1, tag_base);
@@ -676,4 +676,72 @@ fn verify_table_zero_padding_positive_and_negative() {
 
     assert!(verify_table_zero_padding(&table[..100], 0).is_err());
     assert!(verify_table_zero_padding(&table, DATA_TABLE_ENTRIES_COUNT_MAX + 1).is_err());
+}
+
+#[test]
+fn nu9_delivery_digest_matches_frozen_zip_test_vectors() {
+    // Frozen test vectors from draft-valargroup-ironwood-delivery-field.md (#Test Vectors).
+    let entry_ab = [0xabu8];
+    let h_ab = delivery_entry_hash(&entry_ab).expect("1-byte entry hash");
+    assert_eq!(
+        hex::encode(h_ab),
+        "b8d271ecacce6799b1253cee23fe8701771853a92df0c954bd0a9d028dac609e"
+    );
+    let d1 = ironwood_delivery_digest_from_entries(1, &[&entry_ab]).expect("vector 1");
+    assert_eq!(
+        hex::encode(d1),
+        "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"
+    );
+
+    let e3_0 = [0x00u8, 0x01, 0x02];
+    let e3_1 = [0x03u8, 0x04, 0x05];
+    let d3 = ironwood_delivery_digest_from_entries(3, &[&e3_0, &e3_1]).expect("vector 2");
+    assert_eq!(
+        hex::encode(d3),
+        "bf56ab306f1f3984a3668d490a7a6471d85b29d080f2bf7fd5049dbd58bbe1d6"
+    );
+
+    let e1088_0 = [0x01u8; 1_088];
+    let e1088_1 = [0x02u8; 1_088];
+    let d1088 =
+        ironwood_delivery_digest_from_entries(1_088, &[&e1088_0, &e1088_1]).expect("vector 3");
+    assert_eq!(
+        hex::encode(d1088),
+        "5b7ce30209d3db918e8caa262edfcf80ead3c5bc5790017663f34d6aded9c9b1"
+    );
+
+    // Single-entry authentication against ironwood_delivery_digest via sibling hash.
+    let h_sibling = delivery_entry_hash(&e1088_1).expect("sibling hash");
+    assert!(verify_delivery_entry_against_digest(1_088, 0, &e1088_0, &[h_sibling], &d1088).is_ok());
+    let mut tampered = e1088_0;
+    tampered[0] ^= 0xFF;
+    assert!(matches!(
+        verify_delivery_entry_against_digest(1_088, 0, &tampered, &[h_sibling], &d1088),
+        Err(ProtocolError::DigestMismatch { .. })
+    ));
+
+    // Negative cases: deliveryLen == 0, > 2,048, empty bundle, mismatched lengths.
+    assert!(matches!(
+        encode_delivery_compact_size(0),
+        Err(ProtocolError::InvalidDeliveryLength { delivery_len: 0 })
+    ));
+    assert!(matches!(
+        encode_delivery_compact_size(MAX_DELIVERY_LEN + 1),
+        Err(ProtocolError::InvalidDeliveryLength { .. })
+    ));
+    assert!(matches!(
+        ironwood_delivery_digest(1, &[]),
+        Err(ProtocolError::InvalidDeliveryBundle { .. })
+    ));
+    assert!(matches!(
+        ironwood_delivery_digest_from_entries(3, &[&e3_0, &entry_ab]),
+        Err(ProtocolError::InvalidDeliveryBundle { .. })
+    ));
+
+    // ZIP 317 Revision 4 extra logical actions: ceil(deliveryLen / 272) per action.
+    assert_eq!(zip317_delivery_logical_actions(1, 1), 1);
+    assert_eq!(zip317_delivery_logical_actions(1, 1_088), 4);
+    assert_eq!(zip317_delivery_logical_actions(1, 1_188), 5);
+    assert_eq!(zip317_delivery_logical_actions(1, 2_048), 8);
+    assert_eq!(zip317_delivery_logical_actions(8, 1_188), 40);
 }

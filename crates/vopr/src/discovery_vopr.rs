@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::prng::{SimAction, SimBlock, VoprPrng, deterministic_block_hash};
 
-const_assert!(DISCOVERY_EPOCH_BLOCKS == 128);
+const_assert!(DISCOVERY_EPOCH_BLOCKS == 32);
 const_assert!(DISCOVERY_ROW_ENTRIES_COUNT_MAX == 7);
 const_assert!(FINALITY_DEPTH_BLOCKS == 1_000);
 const_assert!(ROW_BYTES == 8_192);
@@ -201,10 +201,10 @@ pub struct DiscoveryVoprConfig {
 }
 
 impl DiscoveryVoprConfig {
-    /// Standard randomized Discovery VOPR config spanning multiple 128-block epochs and reorgs.
+    /// Standard randomized Discovery VOPR config spanning multiple 32-block epochs and reorgs.
     pub fn standard(seed: u64, blocks_count: u32) -> Self {
         assert!(blocks_count >= 16);
-        const { assert!(DISCOVERY_EPOCH_BLOCKS == 128) };
+        const { assert!(DISCOVERY_EPOCH_BLOCKS == 32) };
         Self {
             seed,
             blocks_count,
@@ -217,7 +217,7 @@ impl DiscoveryVoprConfig {
     /// Deep finality & reorg config (`1,200` blocks -> `epoch 0` transitions `Open -> Closed ->
     /// Final`, exercising reorgs up to depth `1,000` plus depth `1,001` rejection).
     pub fn finality_and_deep_reorgs(seed: u64) -> Self {
-        const { assert!(DISCOVERY_EPOCH_BLOCKS == 128) };
+        const { assert!(DISCOVERY_EPOCH_BLOCKS == 32) };
         const { assert!(FINALITY_DEPTH_BLOCKS == 1_000) };
         Self {
             seed,

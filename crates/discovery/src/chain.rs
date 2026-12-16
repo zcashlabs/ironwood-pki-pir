@@ -2,7 +2,8 @@
 //! runs, and `RegtestJsonRpcSource` designed for Roman's NU9 per-Ironwood-action `opaque_bytes`.
 
 use ironwood_pki_protocol::{
-    ACTION_OPAQUE_BYTES_MAX, BLOCK_OPAQUE_BYTES_MAX, hex32, sha256_bytes, u32_to_usize,
+    ACTION_OPAQUE_BYTES_MAX, ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX, hex32,
+    sha256_bytes, u32_to_usize,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,8 +48,14 @@ pub trait ChainBlockSource {
     fn block_actions(&self, height: u32) -> Result<BlockActions, DiscoveryError>;
 }
 
-/// Validates canonical ascending `(tx_index, action_index)` order and NU9 opaque-byte caps.
+/// Validates canonical ascending `(tx_index, action_index)` order and NU9 / ZIP 218 delivery caps.
 pub fn validate_block_actions(height: u32, actions: &[BlockAction]) -> Result<u32, DiscoveryError> {
+    if actions.len() > u32_to_usize(ZIP218_BLOCK_ACTIONS_MAX) {
+        return Err(DiscoveryError::BlockOpaqueBytesExceeded {
+            block_opaque_bytes: actions.len() as u64,
+            limit_bytes: ZIP218_BLOCK_ACTIONS_MAX,
+        });
+    }
     let mut prev_coord: Option<(u32, u32)> = None;
     let mut block_opaque_bytes: u64 = 0;
 
@@ -68,16 +75,16 @@ pub fn validate_block_actions(height: u32, actions: &[BlockAction]) -> Result<u3
         }
         prev_coord = Some(coord);
         block_opaque_bytes = block_opaque_bytes.saturating_add(action_len);
-        if block_opaque_bytes > u64::from(BLOCK_OPAQUE_BYTES_MAX) {
+        if block_opaque_bytes > u64::from(ZIP218_BLOCK_DELIVERY_BYTES_MAX) {
             return Err(DiscoveryError::BlockOpaqueBytesExceeded {
                 block_opaque_bytes,
-                limit_bytes: BLOCK_OPAQUE_BYTES_MAX,
+                limit_bytes: ZIP218_BLOCK_DELIVERY_BYTES_MAX,
             });
         }
     }
 
-    assert!(block_opaque_bytes <= u64::from(BLOCK_OPAQUE_BYTES_MAX));
-    assert!(actions.is_empty() || prev_coord.is_some());
+    assert!(block_opaque_bytes <= u64::from(ZIP218_BLOCK_DELIVERY_BYTES_MAX));
+    assert!(actions.len() <= u32_to_usize(ZIP218_BLOCK_ACTIONS_MAX));
     Ok(block_opaque_bytes as u32)
 }
 

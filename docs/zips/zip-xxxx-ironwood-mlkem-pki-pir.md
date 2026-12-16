@@ -94,7 +94,9 @@ const DISCOVERY_HINT_BYTES: u32             = 12;    // Compact note/channel hin
 const DISCOVERY_ACTION_BYTES: u32           = 1_120; // 4 + 16 + 1_088 + 12
 const DISCOVERY_ENTRY_BYTES: u32            = 1_128; // tag(16) || kem_ct(1088) || hint(12) || h(4) || tx(4) || act(4)
 const DISCOVERY_ROW_ENTRIES_COUNT_MAX: u32  = 7;     // 7,896 B entries (96.39% fill) + 296 B strict 0x00 pad
-const DISCOVERY_EPOCH_BLOCKS: u32           = 128;   // Fixed block epoch per Discovery PIR table
+const DISCOVERY_EPOCH_BLOCKS: u32           = 32;    // Sized for ZIP 218 (32 * 330 = 10,560 <= 28,672 slots)
+const ZIP218_BLOCK_ACTIONS_MAX: u32         = 330;   // OrchardProtocolBlockActionLimit
+const ZIP317_DELIVERY_CHUNK_BYTES: u32      = 272;   // ZIP 317 Rev 4 delivery fee chunk size
 
 // --- Deterministic execution, finality, and static memory bounds ---
 const CONFIRMATION_DEPTH_BLOCKS: u32        = 2;     // Absorbs routine 1-block tip races
@@ -160,13 +162,14 @@ short_pq_receiver = d(11) || pk_d(32) || digest(32) || rank_index(u32 LE, 4)
 
 ### 2. On-Chain Per-Action Registration (`ZKR1`) and Deterministic Parsing
 
-Registrations are carried inside the NU9 per-Ironwood-action `opaque_bytes` field of non-coinbase Ironwood bundles. Transaction IDs and signature digests commit to each action's `opaque_bytes` in action order.
+Registrations are carried inside the NU9 per-Ironwood-action `vDelivery` field (`draft-valargroup-ironwood-delivery-field`: ZIP 248 `bundleType = 4`, regtest `bundleVariant = 2`, branch ID `0x3d9f4c21`, single `deliveryLen` in `1..=2,048` shared across all actions of a bundle). Each entry is hashed individually via `BLAKE2b-256("ZTxIdIrnDlvEHash", vDelivery[i])` into `ironwood_delivery_digest` (`BLAKE2b-256("ZTxIdIrnDlvrHash", compactSize(deliveryLen) || entry_hash[0..n])`).
 
 ```text
-registration_action_opaque_bytes = "ZKR1"(4) || ek(1,184)   // exact 1,188 bytes
+registration_action_opaque_bytes = "ZKR1"(4) || ek(1,184)   // exact deliveryLen = 1,188 bytes
 ```
 
-- **One key per Ironwood action:** Each action carries at most one `ZKR1` payload (`1,188` bytes, fitting inside `ACTION_OPAQUE_BYTES_MAX = 2,048` alongside ML-KEM-1024 ciphertexts/keys).
+- **One key per Ironwood action (equal `deliveryLen`):** Every action in a registration bundle shares `deliveryLen = 1,188`, fitting inside `MAX_DELIVERY_LEN = 2,048` and naturally preventing accidental mixing with payment actions (`deliveryLen = 1,120`).
+- **Pruning note:** Because `draft-valargroup-ironwood-delivery-field` allows full nodes to prune `vDelivery` after validation, PKI PIR publishers syncing from genesis MUST sync from an unpruned archival node or hash-verified `Final` table snapshots.
 - **Batching:** Benefactor relays batch up to `BUNDLE_REGISTRATION_ACTIONS_MAX = 8` distinct keys as `1..=8` `ZKR1` actions within a single dedicated Ironwood bundle, sorted ascending by `digest`. Publishers MUST accept unsorted bundles and process actions in strict canonical `(height, tx_index, action_index)` order.
 - **Pure, bounded, non-recursive parsing (untrusted chain bytes = handled operating error, NEVER crash):**
 
@@ -309,7 +312,8 @@ A PKI registry alone does not solve note scanning when a wallet uses independent
   ```text
   channel_tag = SHA-256("zcash/ironwood/discovery/v1/tagn\0" || genesis_hash || shared_secret || counter_u64_le)[0..16]
   ```
-- **Epoch table layout:** Blocks are grouped into fixed `DISCOVERY_EPOCH_BLOCKS = 128` epochs. Each `DiscoveryEntry` (`1,128 B`: `tag(16) || kem_ct(1,088) || hint(12) || height(4) || tx_index(4) || action_index(4)`) maps deterministically to `row = SHA-256("zcash/ironwood/discovery/v1/row\0" || genesis_hash || epoch_id_u32_le || tag)[0..2] % 4096`. Each `8,192 B` row holds up to `7` entries (`7,896 B`, `96.39%` fill) + `296 B` strict `0x00` padding, with explicit overflow counting and `1,001`-slot finality/reorg recovery.
+- **Epoch table layout:** Blocks are grouped into fixed `DISCOVERY_EPOCH_BLOCKS = 32` epochs (~13.3 min at 25 s target spacing). Under ZIP 218 (`330` Ironwood actions/block), worst-case epoch traffic is `32 * 330 = 10,560` actions — well under one `32 MiB` P8 table's `28,672` slots (`4,096 x 7`, average `2.58` entries/row). Each `DiscoveryEntry` (`1,128 B`: `tag(16) || kem_ct(1,088) || hint(12) || height(4) || tx_index(4) || action_index(4)`) maps deterministically to `row = SHA-256("zcash/ironwood/discovery/v1/row\0" || genesis_hash || epoch_id_u32_le || tag)[0..2] % 4096`. Each `8,192 B` row holds up to `7` entries (`7,896 B`, `96.39%` fill) + `296 B` strict `0x00` padding, with explicit overflow counting and `1,001`-slot finality/reorg recovery.
+- **Entry authentication & dummy ciphertexts:** Retrieved entries can be authenticated individually against `ironwood_delivery_digest` using `deliveryLen` and the bundle's sibling `entry_hash`es. Non-payment/dummy actions in a payment bundle MUST carry genuine ML-KEM-768 ciphertexts encapsulated to fresh throwaway keys (not uniform random bytes, which are statistically distinguishable with TVD >= 0.80 due to `q = 3,329` rounding). Hybrid note KDFs MUST bind the full `vDelivery[i]` bytes, `ephemeralKey`, and `cmx`.
 
 ---
 

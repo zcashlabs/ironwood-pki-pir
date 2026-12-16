@@ -37,6 +37,7 @@ pub use state::{
     ReorgOutcome, discovery_running_hash_initial, discovery_running_hash_update,
 };
 pub use wallet::{
-    HYBRID_NOTE_KEY_DOMAIN, IronwoodWalletIdentity, ML_KEM_SEED_BYTES, derive_hybrid_note_key,
-    ml_kem_decapsulate, ml_kem_encapsulate,
+    HYBRID_BOUND_NOTE_KEY_DOMAIN, HYBRID_NOTE_KEY_DOMAIN, IronwoodWalletIdentity,
+    ML_KEM_SEED_BYTES, derive_bound_hybrid_note_key, derive_hybrid_note_key,
+    dummy_ml_kem_delivery_ciphertext, ml_kem_decapsulate, ml_kem_encapsulate,
 };
