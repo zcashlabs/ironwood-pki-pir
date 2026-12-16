@@ -1,16 +1,14 @@
 # Ironwood ML-KEM PKI PIR & Payment Discovery
 
-Reference implementation of **[ZIP-XXXX](docs/zips/zip-xxxx-ironwood-mlkem-pki-pir.md)**
-(*On-Chain ML-KEM PKI PIR Registry for Ironwood*),
-**[ZIP-XXXY](docs/zips/zip-xxxy-pq-onboarding-and-benefactor-relays.md)**
-(*Zero-ZEC PQ Onboarding and Benefactor Registration Relays*), and **NU9 Payment
-Discovery PIR** (`ZKD1`), aligned with per-Ironwood-action `opaque_bytes` and engineered in
-TigerStyle.
+Reference implementation of **[Draft ZIP: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](docs/zips/draft-ford-ironwood-mlkem-pki-pir.md)**
+and **[Draft ZIP: Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.md)**,
+aligned with the NU9 Ironwood Opaque Delivery Field (`draft-valargroup-ironwood-delivery-field`)
+and engineered in TigerStyle.
 
 ## Specifications
 
-- [ZIP-XXXX — On-Chain ML-KEM PKI PIR Registry for Ironwood](docs/zips/zip-xxxx-ironwood-mlkem-pki-pir.md)
-- [ZIP-XXXY — Zero-ZEC PQ Onboarding and Benefactor Registration Relays](docs/zips/zip-xxxy-pq-onboarding-and-benefactor-relays.md)
+- [Draft ZIP — On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](docs/zips/draft-ford-ironwood-mlkem-pki-pir.md)
+- [Draft ZIP — Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.md)
 
 ## Workspace Layout
 
