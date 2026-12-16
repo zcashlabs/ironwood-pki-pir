@@ -7,8 +7,8 @@ and engineered in TigerStyle.
 
 ## Specifications
 
-- [Draft ZIP — On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](docs/zips/draft-ford-ironwood-mlkem-pki-pir.md)
-- [Draft ZIP — Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.md)
+- [Draft ZIP — On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](docs/zips/draft-ford-ironwood-mlkem-pki-pir.md) ([PDF](docs/zips/draft-ford-ironwood-mlkem-pki-pir.pdf))
+- [Draft ZIP — Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.md) ([PDF](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.pdf))
 
 ## Workspace Layout
 
