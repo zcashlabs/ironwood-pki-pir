@@ -746,3 +746,61 @@ async fn real_native_p8_encrypted_http_roundtrip() {
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn transport_rejects_malformed_2xx_empty_and_oversized_responses_without_panicking() {
+    use axum::routing::{get, post};
+
+    let malformed_router = axum::Router::new()
+        .route("/registry/v1/map", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/registry/v1/public/:session_id",
+            get(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route("/registry/v1/query", post(|| async { StatusCode::CREATED }));
+
+    let router_tx = RouterTransport::new(malformed_router.clone());
+    assert!(matches!(
+        router_tx.get_map().await,
+        Err(PirError::HttpStatus { status: 204, .. })
+    ));
+    assert!(matches!(
+        router_tx.get_public_setup(SessionId::from_bytes([1u8; 32])).await,
+        Err(PirError::HttpStatus { status: 204, .. })
+    ));
+    let dummy_req = vec![0u8; u32_to_usize(P8_QUERY_REQUEST_BYTES)];
+    assert!(matches!(
+        router_tx.post_query(dummy_req.clone()).await,
+        Err(PirError::HttpStatus { status: 201, .. })
+    ));
+
+    let empty_and_oversized = axum::Router::new()
+        .route("/registry/v1/map", get(|| async { (StatusCode::OK, "") }))
+        .route(
+            "/registry/v1/public/:session_id",
+            get(|| async { (StatusCode::OK, vec![0xAAu8; 45_057]) }),
+        )
+        .route(
+            "/registry/v1/query",
+            post(|| async { (StatusCode::OK, vec![0xBBu8; 10_293]) }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, empty_and_oversized)
+            .await
+            .expect("serve");
+    });
+
+    let http_tx = HttpTransport::new(format!("http://{addr}")).expect("http transport");
+    assert!(matches!(http_tx.get_map().await, Err(PirError::Transport { .. })));
+    assert!(matches!(
+        http_tx.get_public_setup(SessionId::from_bytes([2u8; 32])).await,
+        Err(PirError::Transport { .. })
+    ));
+    assert!(matches!(
+        http_tx.post_query(dummy_req).await,
+        Err(PirError::Transport { .. })
+    ));
+    server.abort();
+}

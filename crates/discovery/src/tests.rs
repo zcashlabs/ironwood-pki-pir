@@ -552,3 +552,132 @@ async fn publish_refuses_catchup_and_fail_closed_map_and_cached_setup_checks() {
     ));
     assert!(host.is_catching_up());
 }
+
+#[test]
+fn debug_formatting_redacts_rpc_credentials_and_kem_seed() {
+    let rpc = crate::chain::RegtestJsonRpcSource::new(
+        "http://rpcuser:super_secret_pw@127.0.0.1:18232/rpc".to_owned(),
+        Some(("admin".to_owned(), "hunter2_password".to_owned())),
+        TEST_GENESIS,
+    )
+    .expect("rpc source");
+    let rpc_dbg = format!("{rpc:?}");
+    assert!(!rpc_dbg.contains("super_secret_pw"));
+    assert!(!rpc_dbg.contains("hunter2_password"));
+    assert!(rpc_dbg.contains("<redacted>"));
+
+    let secret_seed = [0x5A; 64];
+    let wallet = IronwoodWalletIdentity::from_seed([0x11; 11], [0x22; 32], secret_seed).unwrap();
+    let wallet_dbg = format!("{wallet:?}");
+    assert!(!wallet_dbg.contains("90, 90, 90"));
+    assert!(!wallet_dbg.contains("5a5a5a5a"));
+    assert!(wallet_dbg.contains("<redacted>"));
+}
+
+#[test]
+fn malformed_discovery_map_anchor_and_overflow_return_err_without_panicking() {
+    use crate::map::DiscoveryMapDocument;
+
+    let bad_anchor = DiscoveryMapDocument {
+        protocol: ironwood_pki_protocol::DISCOVERY_PROTOCOL_ID.to_owned(),
+        profile: ironwood_pki_protocol::PROFILE_ID.to_owned(),
+        genesis_hash: TEST_GENESIS,
+        activation_height: 100,
+        epoch_blocks: DISCOVERY_EPOCH_BLOCKS,
+        anchor_height: 50,
+        anchor_hash: [0x11; 32],
+        total_entries_count: 0,
+        total_overflow_count: 0,
+        running_hash: [0x22; 32],
+        epochs: vec![DiscoveryEpochDescriptor {
+            epoch_id: 0,
+            start_height: 100,
+            end_height: 100 + DISCOVERY_EPOCH_BLOCKS - 1,
+            entries_count: 0,
+            overflow_count: 0,
+            state: TableState::Open,
+            rows_sha256: [0x33; 32],
+            public_sha256: [0x44; 32],
+            session_id: SessionId::from_bytes([0x55; 32]),
+        }],
+    };
+    let json = serde_json::to_string(&bad_anchor).unwrap();
+    assert!(matches!(
+        DiscoveryMapDocument::from_canonical_json(&json),
+        Err(DiscoveryError::IntegrityMismatch { .. })
+    ));
+
+    let mut overflow_doc = bad_anchor;
+    overflow_doc.activation_height = u32::MAX - 10;
+    overflow_doc.anchor_height = u32::MAX;
+    let overflow_json = serde_json::to_string(&overflow_doc).unwrap();
+    assert!(matches!(
+        DiscoveryMapDocument::from_canonical_json(&overflow_json),
+        Err(DiscoveryError::IntegrityMismatch { .. })
+    ));
+}
+
+#[test]
+fn sync_from_source_marks_partial_sync_catching_up_and_rejects_lower_tip() {
+    let mut chain = crate::chain::InMemoryRegtestChain::new(TEST_GENESIS);
+    for h in 1..=5u32 {
+        chain.mine_block(vec![make_discovery_action(h as u8, 1, 1, 0)]).unwrap();
+    }
+    let mut state = DiscoveryStateMachine::new(DiscoveryConfig::new(TEST_GENESIS, 1, 4));
+    let host = DiscoveryPirHost::new(DiscoveryPirEngine::mock(TEST_GENESIS));
+
+    // Bounded sync of 2 blocks out of 5 must keep catching_up == true and block publishing.
+    let synced = state.sync_from_source(&chain, 2).unwrap();
+    assert_eq!(synced, 2);
+    assert!(state.is_catching_up());
+    assert!(matches!(
+        host.publish_from_state(&mut state),
+        Err(DiscoveryError::ServiceUnavailable)
+    ));
+
+    // Syncing remaining blocks clears catching_up and enables publishing.
+    let rest = state.sync_from_source(&chain, 10).unwrap();
+    assert_eq!(rest, 4);
+    assert!(!state.is_catching_up());
+    assert!(host.publish_from_state(&mut state).is_ok());
+
+    // A shorter chain tip (< local height 5) must fail and quarantine state as catching_up.
+    let mut shorter = crate::chain::InMemoryRegtestChain::new(TEST_GENESIS);
+    shorter.mine_block(vec![]).unwrap();
+    shorter.mine_block(vec![]).unwrap();
+    assert!(matches!(
+        state.sync_from_source(&shorter, 10),
+        Err(DiscoveryError::ChainSource(_))
+    ));
+    assert!(state.is_catching_up());
+}
+
+#[tokio::test]
+async fn discovery_client_rejects_oversized_http_map_body() {
+    use axum::routing::get;
+
+    let huge = vec![b'x'; u32_to_usize(crate::client::CLIENT_MAP_BODY_BYTES_MAX) + 1];
+    let app = axum::Router::new().route(
+        "/discovery/v1/map",
+        get(move || {
+            let body = huge.clone();
+            async move { (StatusCode::OK, body) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = DiscoveryPirClient::new_http(
+        format!("http://{addr}"),
+        DiscoveryPirEngine::mock(TEST_GENESIS),
+    )
+    .unwrap();
+    assert!(matches!(
+        client.fetch_map().await,
+        Err(DiscoveryError::HttpClient(_))
+    ));
+    server.abort();
+}

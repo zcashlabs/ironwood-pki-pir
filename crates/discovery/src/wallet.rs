@@ -17,12 +17,25 @@ pub const HYBRID_NOTE_KEY_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/hybrid-n
 pub const ML_KEM_SEED_BYTES: u32 = 64;
 
 /// Recipient's Ironwood receiver `(d, pk_d)` paired with an ML-KEM-768 keypair `(dk_seed, ek)`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct IronwoodWalletIdentity {
     pub diversifier: [u8; DIVERSIFIER_BYTES as usize],
     pub pk_d: [u8; PK_D_BYTES as usize],
     kem_seed: [u8; ML_KEM_SEED_BYTES as usize],
     ek: EncapsulationKey,
+}
+
+impl std::fmt::Debug for IronwoodWalletIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        assert!(self.diversifier.len() == DIVERSIFIER_BYTES as usize);
+        assert!(self.pk_d.len() == PK_D_BYTES as usize);
+        f.debug_struct("IronwoodWalletIdentity")
+            .field("diversifier", &hex::encode(self.diversifier))
+            .field("pk_d", &hex::encode(self.pk_d))
+            .field("kem_seed", &"<redacted>")
+            .field("ek_bytes_len", &self.ek.as_bytes().len())
+            .finish()
+    }
 }
 
 impl IronwoodWalletIdentity {

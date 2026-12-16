@@ -795,6 +795,9 @@ impl DiscoveryStateMachine {
     }
 
     /// Pulls up to `max_blocks` (capped at `REPLAY_BLOCKS_PER_TICK_MAX`) blocks from `source`.
+    ///
+    /// Marks `catching_up = true` whenever the local tip trails `source.tip_height()` or diverges
+    /// above it, clearing `catching_up` only once local state reaches `tip_height`.
     pub fn sync_from_source(
         &mut self,
         source: &dyn ChainBlockSource,
@@ -804,6 +807,19 @@ impl DiscoveryStateMachine {
         let tip_height = source.tip_height()?;
         let bound = max_blocks.min(REPLAY_BLOCKS_PER_TICK_MAX);
         assert!(bound <= REPLAY_BLOCKS_PER_TICK_MAX);
+
+        if let Some(last) = self.last_height
+            && tip_height < last
+        {
+            self.catching_up = true;
+            return Err(DiscoveryError::ChainSource(format!(
+                "source tip {tip_height} is below local height {last}; reorg required"
+            )));
+        }
+
+        if self.last_height != Some(tip_height) {
+            self.catching_up = true;
+        }
 
         let mut synced_count: u32 = 0;
         for _ in 0..bound {

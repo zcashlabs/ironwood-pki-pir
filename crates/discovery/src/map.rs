@@ -25,32 +25,69 @@ pub struct DiscoveryEpochDescriptor {
 }
 
 impl DiscoveryEpochDescriptor {
-    /// Computes the canonical inclusive block range `(start_height, end_height)` for `epoch_id`.
-    pub fn epoch_height_bounds(activation_height: u32, epoch_id: u32) -> (u32, u32) {
+    /// Fallibly computes the canonical inclusive block range `(start_height, end_height)` for
+    /// `epoch_id`, returning `IntegrityMismatch` if the range overflows `u32`.
+    pub fn checked_epoch_height_bounds(
+        activation_height: u32,
+        epoch_id: u32,
+    ) -> Result<(u32, u32), DiscoveryError> {
         const { assert!(DISCOVERY_EPOCH_BLOCKS > 0) };
         let offset = u64::from(epoch_id) * u64::from(DISCOVERY_EPOCH_BLOCKS);
         let start = u64::from(activation_height) + offset;
         let end = start + u64::from(DISCOVERY_EPOCH_BLOCKS) - 1;
-        assert!(start <= u64::from(u32::MAX));
-        assert!(end <= u64::from(u32::MAX));
-        (start as u32, end as u32)
+        if start > u64::from(u32::MAX) || end > u64::from(u32::MAX) {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "epoch height bounds overflow",
+            });
+        }
+        let start_u32 = start as u32;
+        let end_u32 = end as u32;
+        assert!(start_u32 <= end_u32);
+        Ok((start_u32, end_u32))
+    }
+
+    /// Computes the canonical inclusive block range `(start_height, end_height)` for `epoch_id`.
+    pub fn epoch_height_bounds(activation_height: u32, epoch_id: u32) -> (u32, u32) {
+        let (start, end) = Self::checked_epoch_height_bounds(activation_height, epoch_id)
+            .expect("internal epoch height bounds fit in u32");
+        assert!(start <= end);
+        assert!(end - start == DISCOVERY_EPOCH_BLOCKS - 1);
+        (start, end)
+    }
+
+    /// Fallibly derives the lifecycle state of `epoch_id` at `anchor_height`.
+    pub fn checked_epoch_state(
+        activation_height: u32,
+        epoch_id: u32,
+        anchor_height: u32,
+    ) -> Result<TableState, DiscoveryError> {
+        let (start_height, end_height) =
+            Self::checked_epoch_height_bounds(activation_height, epoch_id)?;
+        assert!(start_height <= end_height);
+        if anchor_height < start_height {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "anchor_height precedes epoch start_height",
+            });
+        }
+        assert!(anchor_height >= start_height);
+        if anchor_height < end_height {
+            return Ok(TableState::Open);
+        }
+        let finality_boundary = u64::from(end_height) + u64::from(FINALITY_DEPTH_BLOCKS);
+        if finality_boundary <= u64::from(anchor_height) {
+            Ok(TableState::Final)
+        } else {
+            Ok(TableState::Closed)
+        }
     }
 
     /// Derives the lifecycle state of `epoch_id` at `anchor_height`.
     pub fn epoch_state(activation_height: u32, epoch_id: u32, anchor_height: u32) -> TableState {
-        let (start_height, end_height) = Self::epoch_height_bounds(activation_height, epoch_id);
-        assert!(start_height <= end_height);
+        let state = Self::checked_epoch_state(activation_height, epoch_id, anchor_height)
+            .expect("internal epoch_state arguments valid");
+        let (start_height, _) = Self::epoch_height_bounds(activation_height, epoch_id);
         assert!(anchor_height >= start_height);
-
-        if anchor_height < end_height {
-            return TableState::Open;
-        }
-        let finality_boundary = u64::from(end_height) + u64::from(FINALITY_DEPTH_BLOCKS);
-        if finality_boundary <= u64::from(anchor_height) {
-            TableState::Final
-        } else {
-            TableState::Closed
-        }
+        state
     }
 
     /// Constructs a descriptor and computes its canonical content-addressed `session_id`.
@@ -98,13 +135,14 @@ impl DiscoveryEpochDescriptor {
             });
         }
         let (start_height, end_height) =
-            Self::epoch_height_bounds(activation_height, self.epoch_id);
+            Self::checked_epoch_height_bounds(activation_height, self.epoch_id)?;
         if self.start_height != start_height || self.end_height != end_height {
             return Err(DiscoveryError::IntegrityMismatch {
                 context: "epoch height bounds",
             });
         }
-        let expected_state = Self::epoch_state(activation_height, self.epoch_id, anchor_height);
+        let expected_state =
+            Self::checked_epoch_state(activation_height, self.epoch_id, anchor_height)?;
         if self.state != expected_state {
             return Err(DiscoveryError::IntegrityMismatch {
                 context: "epoch lifecycle state",

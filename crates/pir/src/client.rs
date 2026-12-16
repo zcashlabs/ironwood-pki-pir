@@ -23,8 +23,14 @@ use crate::table::PirBackend;
 
 /// Bounded lookup attempts: 1 initial attempt + at most 1 retry on `HTTP 409 stale_routing`.
 pub const LOOKUP_ATTEMPTS_MAX: u32 = 2;
+/// Maximum HTTP response size accepted for `GET /registry/v1/map` (`4 MiB`).
+pub const HTTP_MAP_BODY_BYTES_MAX: u32 = 4 * 1024 * 1024;
+/// Maximum HTTP response size accepted for error responses (`64 KiB`).
+pub const HTTP_ERROR_BODY_BYTES_MAX: u32 = 64 * 1024;
 
 const_assert!(LOOKUP_ATTEMPTS_MAX == 2);
+const_assert!(HTTP_MAP_BODY_BYTES_MAX >= P8_PUBLIC_SETUP_BYTES);
+const_assert!(HTTP_ERROR_BODY_BYTES_MAX >= P8_QUERY_REPLY_BYTES);
 
 /// Raw `/registry/v1/map` response payload paired with its `X-Map-Sha256` header digest.
 #[derive(Clone, Eq, PartialEq, Debug)]
@@ -101,8 +107,55 @@ fn parse_map_sha256_header(value: Option<&str>) -> Result<[u8; 32], PirError> {
     Ok(out)
 }
 
+async fn read_bounded_reqwest_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, PirError> {
+    assert!(max_bytes > 0);
+    assert!(max_bytes <= u32_to_usize(HTTP_MAP_BODY_BYTES_MAX));
+    if let Some(declared) = resp.content_length()
+        && declared > max_bytes as u64
+    {
+        return Err(PirError::Transport {
+            reason: format!("response content-length {declared} exceeds limit {max_bytes}"),
+        });
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(max_bytes));
+    let mut out = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|err| PirError::Transport {
+        reason: err.to_string(),
+    })? {
+        if chunk.len() > max_bytes.saturating_sub(out.len()) {
+            return Err(PirError::Transport {
+                reason: format!("response body exceeds limit {max_bytes} bytes"),
+            });
+        }
+        out.extend_from_slice(&chunk);
+    }
+    assert!(out.len() <= max_bytes);
+    Ok(out)
+}
+
+fn check_ok_status(status: StatusCode, body: &[u8]) -> Result<(), PirError> {
+    assert!(status.as_u16() >= 100);
+    if status == StatusCode::OK {
+        assert!(status.is_success());
+        return Ok(());
+    }
+    if status.is_client_error() || status.is_server_error() {
+        return Err(map_error_status(status, body));
+    }
+    Err(PirError::HttpStatus {
+        status: status.as_u16(),
+        message: format!("expected HTTP 200 OK, got {}", status.as_u16()),
+    })
+}
+
 fn map_error_status(status: StatusCode, body: &[u8]) -> PirError {
-    assert!(!status.is_success());
+    assert!(status.is_client_error() || status.is_server_error());
     let parsed_error: Option<ApiErrorBody> = serde_json::from_slice(body).ok();
     match status {
         StatusCode::CONFLICT => {
@@ -143,15 +196,17 @@ impl RegistryTransport for HttpTransport {
             .get(HEADER_MAP_SHA256)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|err| PirError::Transport {
-                reason: err.to_string(),
-            })?
-            .to_vec();
-        if !status.is_success() {
-            return Err(map_error_status(status, &body));
+        let limit = if status == StatusCode::OK {
+            u32_to_usize(HTTP_MAP_BODY_BYTES_MAX)
+        } else {
+            u32_to_usize(HTTP_ERROR_BODY_BYTES_MAX)
+        };
+        let body = read_bounded_reqwest_body(resp, limit).await?;
+        check_ok_status(status, &body)?;
+        if body.is_empty() {
+            return Err(PirError::Transport {
+                reason: "empty /registry/v1/map response body".to_owned(),
+            });
         }
         let map_sha256 = parse_map_sha256_header(header_str.as_deref())?;
         assert!(!body.is_empty());
@@ -170,18 +225,21 @@ impl RegistryTransport for HttpTransport {
                 reason: err.to_string(),
             })?;
         let status = resp.status();
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|err| PirError::Transport {
-                reason: err.to_string(),
-            })?
-            .to_vec();
-        if !status.is_success() {
-            return Err(map_error_status(status, &body));
+        let limit = if status == StatusCode::OK {
+            u32_to_usize(P8_PUBLIC_SETUP_BYTES)
+        } else {
+            u32_to_usize(HTTP_ERROR_BODY_BYTES_MAX)
+        };
+        let body = read_bounded_reqwest_body(resp, limit).await?;
+        check_ok_status(status, &body)?;
+        if body.is_empty() {
+            return Err(PirError::InvalidPublicSetupLength {
+                expected_bytes: P8_PUBLIC_SETUP_BYTES,
+                actual_bytes: 0,
+            });
         }
         assert!(status == StatusCode::OK);
-        assert!(!body.is_empty());
+        assert!(body.len() <= u32_to_usize(P8_PUBLIC_SETUP_BYTES));
         Ok(body)
     }
 
@@ -199,17 +257,15 @@ impl RegistryTransport for HttpTransport {
                 reason: err.to_string(),
             })?;
         let status = resp.status();
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|err| PirError::Transport {
-                reason: err.to_string(),
-            })?
-            .to_vec();
-        if !status.is_success() {
-            return Err(map_error_status(status, &body));
-        }
+        let limit = if status == StatusCode::OK {
+            u32_to_usize(P8_QUERY_REPLY_BYTES)
+        } else {
+            u32_to_usize(HTTP_ERROR_BODY_BYTES_MAX)
+        };
+        let body = read_bounded_reqwest_body(resp, limit).await?;
+        check_ok_status(status, &body)?;
         assert!(status == StatusCode::OK);
+        assert!(body.len() <= u32_to_usize(P8_QUERY_REPLY_BYTES));
         Ok(body)
     }
 }
@@ -231,7 +287,10 @@ impl RouterTransport {
     async fn execute(
         &self,
         request: Request<Body>,
+        max_body: usize,
     ) -> Result<(StatusCode, Option<String>, Vec<u8>), PirError> {
+        assert!(max_body > 0);
+        assert!(max_body <= u32_to_usize(HTTP_MAP_BODY_BYTES_MAX));
         let response = self
             .router
             .clone()
@@ -246,15 +305,18 @@ impl RouterTransport {
             .get(HEADER_MAP_SHA256)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let max_body = 4 * 1024 * 1024;
-        let bytes = axum::body::to_bytes(response.into_body(), max_body)
+        let effective_limit = if status == StatusCode::OK {
+            max_body
+        } else {
+            u32_to_usize(HTTP_ERROR_BODY_BYTES_MAX)
+        };
+        let bytes = axum::body::to_bytes(response.into_body(), effective_limit)
             .await
             .map_err(|err| PirError::Transport {
                 reason: err.to_string(),
             })?
             .to_vec();
-        assert!(bytes.len() <= max_body);
-        assert!(status.as_u16() >= 100);
+        assert!(bytes.len() <= effective_limit);
         Ok((status, header_sha, bytes))
     }
 }
@@ -266,9 +328,14 @@ impl RegistryTransport for RouterTransport {
             .uri("/registry/v1/map")
             .body(Body::empty())
             .expect("valid map request");
-        let (status, header_sha, body) = self.execute(req).await?;
-        if !status.is_success() {
-            return Err(map_error_status(status, &body));
+        let (status, header_sha, body) = self
+            .execute(req, u32_to_usize(HTTP_MAP_BODY_BYTES_MAX))
+            .await?;
+        check_ok_status(status, &body)?;
+        if body.is_empty() {
+            return Err(PirError::Transport {
+                reason: "empty /registry/v1/map response body".to_owned(),
+            });
         }
         let map_sha256 = parse_map_sha256_header(header_sha.as_deref())?;
         assert!(!body.is_empty());
@@ -282,12 +349,18 @@ impl RegistryTransport for RouterTransport {
             .uri(format!("/registry/v1/public/{session_id}"))
             .body(Body::empty())
             .expect("valid public setup request");
-        let (status, _, body) = self.execute(req).await?;
-        if !status.is_success() {
-            return Err(map_error_status(status, &body));
+        let (status, _, body) = self
+            .execute(req, u32_to_usize(P8_PUBLIC_SETUP_BYTES))
+            .await?;
+        check_ok_status(status, &body)?;
+        if body.is_empty() {
+            return Err(PirError::InvalidPublicSetupLength {
+                expected_bytes: P8_PUBLIC_SETUP_BYTES,
+                actual_bytes: 0,
+            });
         }
         assert!(status == StatusCode::OK);
-        assert!(!body.is_empty());
+        assert!(body.len() <= u32_to_usize(P8_PUBLIC_SETUP_BYTES));
         Ok(body)
     }
 
@@ -299,11 +372,12 @@ impl RegistryTransport for RouterTransport {
             .header("content-type", "application/octet-stream")
             .body(Body::from(request_bytes))
             .expect("valid query request");
-        let (status, _, body) = self.execute(req).await?;
-        if !status.is_success() {
-            return Err(map_error_status(status, &body));
-        }
+        let (status, _, body) = self
+            .execute(req, u32_to_usize(P8_QUERY_REPLY_BYTES))
+            .await?;
+        check_ok_status(status, &body)?;
         assert!(status == StatusCode::OK);
+        assert!(body.len() <= u32_to_usize(P8_QUERY_REPLY_BYTES));
         Ok(body)
     }
 }

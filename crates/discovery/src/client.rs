@@ -7,10 +7,9 @@ use std::collections::HashMap;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use http_body_util::BodyExt as _;
 use ironwood_pki_protocol::{
-    DiscoveryEntry, DiscoveryTag, P8_PUBLIC_SETUP_BYTES, SessionId, decode_discovery_row,
-    discovery_row_index, hex32, sha256_bytes, u32_to_usize,
+    DiscoveryEntry, DiscoveryTag, P8_PUBLIC_SETUP_BYTES, P8_QUERY_REPLY_BYTES, SessionId,
+    decode_discovery_row, discovery_row_index, hex32, sha256_bytes, u32_to_usize,
 };
 use tower::ServiceExt as _;
 
@@ -26,6 +25,10 @@ use crate::server::MAP_SHA256_HEADER;
 pub const CLIENT_SETUP_CACHE_MAX: u32 = 64;
 /// Maximum attempts for a single discovery query (initial attempt + 1x retry on HTTP 409).
 pub const CLIENT_STALE_RETRY_MAX: u32 = 2;
+/// Maximum HTTP response size accepted for `GET /discovery/v1/map` (`4 MiB`).
+pub const CLIENT_MAP_BODY_BYTES_MAX: u32 = 4 * 1024 * 1024;
+/// Maximum HTTP response size accepted for non-200 error bodies (`64 KiB`).
+pub const CLIENT_ERROR_BODY_BYTES_MAX: u32 = 64 * 1024;
 
 /// Raw HTTP response returned by either live `reqwest` or in-process `Router` transport.
 struct RawHttpResponse {
@@ -49,16 +52,54 @@ impl ClientTransport {
         method: Method,
         path: &str,
         body: Option<Vec<u8>>,
+        max_response_bytes: usize,
     ) -> Result<RawHttpResponse, DiscoveryError> {
         assert!(path.starts_with('/'));
-        assert!(!path.is_empty());
+        assert!(max_response_bytes > 0);
         match self {
             Self::Http { base_url, client } => {
-                send_http(base_url, client, method, path, body).await
+                send_http(base_url, client, method, path, body, max_response_bytes).await
             }
-            Self::Router(router) => send_router(router, method, path, body).await,
+            Self::Router(router) => {
+                send_router(router, method, path, body, max_response_bytes).await
+            }
         }
     }
+}
+
+/// Streams a `reqwest::Response` body up to `max_bytes`, failing before allocating unboundedly.
+async fn read_bounded_reqwest_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, DiscoveryError> {
+    assert!(max_bytes > 0);
+    assert!(max_bytes <= u32_to_usize(CLIENT_MAP_BODY_BYTES_MAX));
+    if let Some(declared) = resp.content_length()
+        && declared > max_bytes as u64
+    {
+        return Err(DiscoveryError::HttpClient(format!(
+            "response content-length {declared} exceeds limit {max_bytes}"
+        )));
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(max_bytes));
+    let mut out = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?
+    {
+        if chunk.len() > max_bytes.saturating_sub(out.len()) {
+            return Err(DiscoveryError::HttpClient(format!(
+                "response body exceeds limit {max_bytes} bytes"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    assert!(out.len() <= max_bytes);
+    Ok(out)
 }
 
 /// Sends one HTTP request over `reqwest::Client`.
@@ -68,6 +109,7 @@ async fn send_http(
     method: Method,
     path: &str,
     body: Option<Vec<u8>>,
+    max_response_bytes: usize,
 ) -> Result<RawHttpResponse, DiscoveryError> {
     assert!(!base_url.is_empty());
     assert!(path.starts_with('/'));
@@ -91,14 +133,16 @@ async fn send_http(
         .get(MAP_SHA256_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
+    let limit = if status == StatusCode::OK {
+        max_response_bytes
+    } else {
+        u32_to_usize(CLIENT_ERROR_BODY_BYTES_MAX)
+    };
+    let bytes = read_bounded_reqwest_body(resp, limit).await?;
     Ok(RawHttpResponse {
         status,
         map_sha256_header,
-        body: bytes.to_vec(),
+        body: bytes,
     })
 }
 
@@ -108,9 +152,10 @@ async fn send_router(
     method: Method,
     path: &str,
     body: Option<Vec<u8>>,
+    max_response_bytes: usize,
 ) -> Result<RawHttpResponse, DiscoveryError> {
     assert!(path.starts_with('/'));
-    assert!(!path.is_empty());
+    assert!(max_response_bytes > 0);
     let req_body = match body {
         Some(bytes) => Body::from(bytes),
         None => Body::empty(),
@@ -131,12 +176,14 @@ async fn send_router(
         .get(MAP_SHA256_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let bytes = resp
-        .into_body()
-        .collect()
+    let limit = if status == StatusCode::OK {
+        max_response_bytes
+    } else {
+        u32_to_usize(CLIENT_ERROR_BODY_BYTES_MAX)
+    };
+    let bytes = axum::body::to_bytes(resp.into_body(), limit)
         .await
-        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?
-        .to_bytes();
+        .map_err(|err| DiscoveryError::HttpClient(err.to_string()))?;
     Ok(RawHttpResponse {
         status,
         map_sha256_header,
@@ -190,7 +237,12 @@ impl DiscoveryPirClient {
     pub async fn fetch_map(&self) -> Result<DiscoveryMapDocument, DiscoveryError> {
         let resp = self
             .transport
-            .send(Method::GET, "/discovery/v1/map", None)
+            .send(
+                Method::GET,
+                "/discovery/v1/map",
+                None,
+                u32_to_usize(CLIENT_MAP_BODY_BYTES_MAX),
+            )
             .await?;
         if resp.status == StatusCode::SERVICE_UNAVAILABLE {
             return Err(DiscoveryError::ServiceUnavailable);
@@ -248,7 +300,15 @@ impl DiscoveryPirClient {
         }
 
         let path = format!("/discovery/v1/setup/{session_id}");
-        let resp = self.transport.send(Method::GET, &path, None).await?;
+        let resp = self
+            .transport
+            .send(
+                Method::GET,
+                &path,
+                None,
+                u32_to_usize(P8_PUBLIC_SETUP_BYTES),
+            )
+            .await?;
         if resp.status == StatusCode::SERVICE_UNAVAILABLE {
             return Err(DiscoveryError::ServiceUnavailable);
         }
@@ -336,7 +396,12 @@ impl DiscoveryPirClient {
         let path = format!("/discovery/v1/query/{}", epoch_desc.session_id);
         let resp = self
             .transport
-            .send(Method::POST, &path, Some(framed_req))
+            .send(
+                Method::POST,
+                &path,
+                Some(framed_req),
+                u32_to_usize(P8_QUERY_REPLY_BYTES),
+            )
             .await?;
         let raw_reply = parse_query_http_response(resp, epoch_desc.session_id, &header)?;
 

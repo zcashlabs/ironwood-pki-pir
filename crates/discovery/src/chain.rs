@@ -241,12 +241,47 @@ impl ChainBlockSource for InMemoryRegtestChain {
 
 /// Concrete Zcash/Zebra JSON-RPC adapter targeting NU9 regtest nodes exposing per-Ironwood-action
 /// `opaque_bytes`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RegtestJsonRpcSource {
     endpoint_url: String,
     basic_auth: Option<(String, String)>,
     genesis_hash: [u8; 32],
     client: reqwest::Client,
+}
+
+impl std::fmt::Debug for RegtestJsonRpcSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        assert!(!self.endpoint_url.is_empty());
+        let redacted_url = redact_url_userinfo(&self.endpoint_url);
+        let auth_marker = self.basic_auth.as_ref().map(|_| "<redacted>");
+        assert!(!redacted_url.is_empty());
+        f.debug_struct("RegtestJsonRpcSource")
+            .field("endpoint_url", &redacted_url)
+            .field("basic_auth", &auth_marker)
+            .field("genesis_hash", &hex::encode(self.genesis_hash))
+            .finish()
+    }
+}
+
+/// Strips any `user:pass@` authority prefix from a URL before formatting in logs or `Debug`.
+fn redact_url_userinfo(url: &str) -> String {
+    assert!(!url.is_empty());
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_owned();
+    };
+    let authority_start = scheme_end + 3;
+    let rest = &url[authority_start..];
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at_pos) = authority.rfind('@') else {
+        return url.to_owned();
+    };
+    let mut out = String::with_capacity(url.len());
+    out.push_str(&url[..authority_start]);
+    out.push_str("<redacted>@");
+    out.push_str(&rest[at_pos + 1..]);
+    assert!(out.contains("<redacted>@"));
+    out
 }
 
 impl RegtestJsonRpcSource {
