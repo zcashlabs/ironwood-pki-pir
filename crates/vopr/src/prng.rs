@@ -5,11 +5,11 @@
 
 use ironwood_pki_protocol::{
     ACTION_OPAQUE_BYTES_MAX, BLOCK_OPAQUE_BYTES_MAX, DISCOVERY_ACTION_BYTES, DISCOVERY_HINT_BYTES,
-    DISCOVERY_MAGIC, DISCOVERY_TAG_BYTES, DiscoveryTag, EncapsulationKey, KEM_CIPHERTEXT_BYTES,
-    KEY_BYTES, ML_KEM_768_COEFFS_COUNT, ML_KEM_768_POLY_BYTES, ML_KEM_MODULUS_Q,
-    REGISTRATION_ACTION_BYTES, REGISTRATION_HEADER_BYTES, REGISTRATION_MAGIC, const_assert,
-    div_exact_u32, div_floor_u32, encode_discovery_action, encode_registration_action,
-    is_valid_fips203_ek_bytes, sha256_bytes, u32_to_usize, usize_to_u32,
+    DISCOVERY_TAG_BYTES, DiscoveryTag, EncapsulationKey, KEM_CIPHERTEXT_BYTES, KEY_BYTES,
+    ML_KEM_768_COEFFS_COUNT, ML_KEM_768_POLY_BYTES, ML_KEM_MODULUS_Q, REGISTRATION_ACTION_BYTES,
+    REGISTRATION_HEADER_BYTES, REGISTRATION_MAGIC, const_assert, div_exact_u32, div_floor_u32,
+    encode_discovery_action, encode_registration_action, is_valid_fips203_ek_bytes, sha256_bytes,
+    u32_to_usize, usize_to_u32,
 };
 use ironwood_pki_state::{BLOCK_VALID_KEYS_MAX, BlockAction};
 
@@ -220,7 +220,7 @@ impl VoprPrng {
         out
     }
 
-    /// Generates a valid `1,120 B` `ZKD1` discovery action for `tag`.
+    /// Generates a valid prefix-free `1,120 B` discovery action for `tag`.
     pub fn next_valid_zkd1_action(&mut self, tag: DiscoveryTag) -> Vec<u8> {
         let mut kem_ct = [0u8; KEM_CIPHERTEXT_BYTES as usize];
         let mut hint = [0u8; DISCOVERY_HINT_BYTES as usize];
@@ -228,11 +228,11 @@ impl VoprPrng {
         self.fill_bytes(&mut hint);
         let encoded = encode_discovery_action(tag, &kem_ct, &hint);
         assert!(encoded.len() == u32_to_usize(DISCOVERY_ACTION_BYTES));
-        assert!(encoded[..4] == DISCOVERY_MAGIC);
+        assert!(encoded[..u32_to_usize(DISCOVERY_TAG_BYTES)] == *tag.as_bytes());
         encoded.to_vec()
     }
 
-    /// Generates a malformed-length `ZKD1` action (`!= 1,120 B`).
+    /// Generates a non-`1,120 B` action ignored by prefix-free discovery parsing.
     pub fn next_malformed_zkd1_action(&mut self) -> Vec<u8> {
         let len = if self.chance(1, 2) {
             self.next_u32_range(4, DISCOVERY_ACTION_BYTES - 1)
@@ -242,8 +242,7 @@ impl VoprPrng {
         assert!(len != DISCOVERY_ACTION_BYTES);
         assert!(len <= ACTION_OPAQUE_BYTES_MAX);
         let mut out = vec![0u8; u32_to_usize(len)];
-        out[..4].copy_from_slice(&DISCOVERY_MAGIC);
-        self.fill_bytes(&mut out[4..]);
+        self.fill_bytes(&mut out);
         out
     }
 

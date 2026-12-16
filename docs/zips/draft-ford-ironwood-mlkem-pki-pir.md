@@ -84,9 +84,9 @@ Companion onboarding specification
 Companion payment discovery specification
 
 : The companion draft ZIP specifying private Payment Discovery PIR
-  (`/discovery/v1`, `ZKD1`), adaptive count-or-day spans, lossless per-span
-  overflow, deterministic ML-KEM-768 seed derivation, and offline seed
-  restoration [^payment-discovery].
+  (`/discovery/v1`, prefix-free `deliveryLen = 1120`), adaptive count-or-day
+  spans, lossless per-span overflow, deterministic ML-KEM-768 seed derivation,
+  and offline seed restoration [^payment-discovery].
 
 
 # Abstract
@@ -118,11 +118,11 @@ single-server Private Information Retrieval (PIR) lookup protocol
   block is at least 1,000 blocks below the publication anchor, matching the
   finality depth of current Zcash full nodes and permitting permanent client
   caching of public setup material for finalized tables.
-* **Companion Payment Discovery PIR (`ZKD1`, `/discovery/v1`).** Private
-  recipient-side ciphertext discovery, adaptive count-or-day spans, lossless
-  overflow, deterministic diversified ML-KEM-768 derivation, and offline seed
-  recovery are specified in the companion Payment Discovery PIR ZIP
-  [^payment-discovery].
+* **Companion Payment Discovery PIR (`/discovery/v1`).** Private
+  recipient-side ciphertext discovery over prefix-free `deliveryLen = 1120`
+  actions, adaptive count-or-day spans, lossless overflow, deterministic
+  diversified ML-KEM-768 derivation, and offline seed recovery are specified in
+  the companion Payment Discovery PIR ZIP [^payment-discovery].
 
 This ZIP does not change Zcash consensus rules, the Ironwood circuit, or note
 commitments. Receiving post-quantum private payments prior to on-chain key
@@ -176,7 +176,7 @@ non-standardized lattice modifications, but introduces two ecosystem problems:
   one or more recipient addresses, and later computes discrete logarithms on
   Pallas.
 * A *passive chain observer* sees every on-chain transaction, including all
-  `ZKR1` registration entries and `ZKD1` delivery entries.
+  `ZKR1` registration entries and payment delivery entries.
 * An *honest-but-curious query host* follows `/registry/v1` and `/discovery/v1`
   correctly while attempting to infer which encapsulation key or discovery tag
   a client requested.
@@ -269,17 +269,7 @@ verified $(\underline{\mathsf{D}} \mapsto \underline{\mathsf{ek}})$ pairs
 locally so repeat payments issue zero PIR requests. For Payment Discovery PIR,
 an attacker who knows a recipient's address can create actions carrying its
 first-contact tag to trigger wallet queries; wallets SHOULD therefore query
-discovery epochs on a fixed schedule independent of observed traffic.
-
-## Cleartext `ZKD1` prefix in the discovery profile
-
-The `ZKD1` 4-byte prefix specified in [Companion Payment Discovery PIR] allows
-an indexer to distinguish discovery entries cleanly in a proof-of-concept
-deployment, but violates the general wallet guidance against public type codes
-in delivery bytes [^ironwood-delivery]. A production wallet standard SHOULD
-eliminate the cleartext prefix by adopting a uniform bundle `deliveryLen` and
-genuine throwaway ML-KEM-768 ciphertexts for non-payment outputs (see
-[Open Issues]).
+discovery spans on a fixed schedule independent of observed traffic.
 
 
 # Requirements
@@ -545,11 +535,12 @@ and an independently trusted chain view $(h_{\text{tip}}, \underline{\mathsf{anc
    * $\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{entry.ek}) = \underline{\mathsf{D}}$.
 7. Cache $(\underline{\mathsf{D}} \mapsto \mathsf{entry.ek})$ locally.
 
-## Companion Payment Discovery PIR (`ZKD1`, `/discovery/v1`)
+## Companion Payment Discovery PIR (`/discovery/v1`)
 
-Recipient-side discovery of ML-KEM-768 ciphertexts, deterministic per-address
-ML-KEM keypair derivation from seed, adaptive count-or-day spans (`10,000`
-indexed actions or `3,456` blocks), lossless per-span overflow
+Recipient-side discovery of ML-KEM-768 ciphertexts over prefix-free
+`deliveryLen = 1120` delivery entries, deterministic per-address ML-KEM keypair
+derivation from seed, adaptive count-or-day spans (`10,000` indexed actions or
+`3,456` blocks), lossless per-span overflow
 (`GET /discovery/v1/overflow/{session_id}`), trusted chain freshness
 verification, action-bound hybrid KDF, and offline/archival seed restoration
 are specified normatively in the companion Payment Discovery PIR ZIP
@@ -557,8 +548,8 @@ are specified normatively in the companion Payment Discovery PIR ZIP
 
 PKI Registry PIR hosts MAY co-locate `/discovery/v1` endpoints alongside
 `/registry/v1`, sharing the same native P8 `reinspiring` engine and static
-2-slot publication ring model while keeping `ZKR1` and `ZKD1` state machines
-strictly isolated.
+2-slot publication ring model while keeping `ZKR1` (`deliveryLen = 1188`) and
+payment discovery (`deliveryLen = 1120`) state machines strictly isolated.
 
 
 # Rationale
@@ -704,7 +695,7 @@ The reference implementation includes deterministic test coverage for:
   1,088) from [^ironwood-delivery], plus single-entry authentication via
   sibling `entry_hash` values.
 * FIPS 203 § 7.2 modulus boundary checks ($c = 3328$ accepted, $c = 3329$
-  rejected) and `ZKR1` / `ZKD1` action codecs.
+  rejected) and `ZKR1` / prefix-free payment discovery action codecs.
 * Direct-addressed slot bijection across row (`5 -> 6`) and table
   (`24,575 -> 24,576`) boundaries, strict `0x00` negative-space padding,
   depth-1,000 reorg truncation/replay, and live native P8 HTTP round-trips.

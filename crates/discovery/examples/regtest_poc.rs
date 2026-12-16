@@ -199,19 +199,19 @@ async fn run_alice_payment(pki: &PkiStage, chain: &mut InMemoryRegtestChain) -> 
         &ss_alice,
     );
     let next_tag_alice = channel_tag(&POC_GENESIS, &ss_alice, 1);
-    let zkd1 = encode_discovery_action(tag, &kem_ct, &[0x42u8; 12]);
-    assert!(zkd1.len() == DISCOVERY_ACTION_BYTES as usize);
+    let delivery = encode_discovery_action(tag, &kem_ct, &[0x42u8; 16]);
+    assert!(delivery.len() == DISCOVERY_ACTION_BYTES as usize);
 
     let pay_blk = chain
         .mine_block(vec![BlockAction {
             tx_index: 1,
             action_index: 0,
-            opaque_bytes: zkd1.to_vec(),
+            opaque_bytes: delivery.to_vec(),
         }])
-        .expect("mine ZKD1");
+        .expect("mine discovery delivery action");
     println!(
-        "[4] Alice fetched ek (1 PIR query), encapsulated ML-KEM-768, mined ZKD1 ({} B) tag={tag}",
-        zkd1.len()
+        "[4] Alice fetched ek (1 PIR query), encapsulated ML-KEM-768, mined delivery ({} B) tag={tag}",
+        delivery.len()
     );
     PaymentStage {
         payment_height: pay_blk.height,

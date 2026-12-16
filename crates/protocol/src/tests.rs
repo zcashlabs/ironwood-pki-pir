@@ -353,16 +353,11 @@ fn discovery_action_and_row_codec_positive_and_negative() {
         action_index: 3,
     };
 
-    // ZKR1 and truncated ZKD1 negative cases.
+    // ZKR1 and non-1,120-byte payloads are ignored cleanly under prefix-free discovery parsing.
     let reg_action = encode_registration_action(&make_valid_ek(1));
     assert_eq!(parse_discovery_action(&reg_action), DiscoveryActionOutcome::Ignored);
-    assert_eq!(parse_discovery_action(b"ZKD"), DiscoveryActionOutcome::Ignored);
-    assert_eq!(
-        parse_discovery_action(&action_a[..1_119]),
-        DiscoveryActionOutcome::MalformedLength {
-            payload_bytes: 1_119
-        }
-    );
+    assert_eq!(parse_discovery_action(b"short"), DiscoveryActionOutcome::Ignored);
+    assert_eq!(parse_discovery_action(&action_a[..1_119]), DiscoveryActionOutcome::Ignored);
 
     // Encode 2 discovery entries into a dirty buffer -> verify strict zero pad & decode.
     let mut row = [0xa5u8; ROW_BYTES as usize];
@@ -375,8 +370,8 @@ fn discovery_action_and_row_codec_positive_and_negative() {
     let matches_a: Vec<&DiscoveryEntry> = decoded.matching_entries(tag_a).collect();
     assert_eq!(matches_a, vec![&entry_a]);
 
-    // Negative: non-zero byte in trailing 296-byte pad (7,896 and 8,191) fails closed.
-    for &pad_offset in &[7_896u32, 8_191u32] {
+    // Negative: non-zero byte in trailing 268-byte pad (7,924 and 8,191) fails closed.
+    for &pad_offset in &[7_924u32, 8_191u32] {
         let mut bad_pad = row;
         bad_pad[u32_to_usize(pad_offset)] = 0x01;
         assert_eq!(

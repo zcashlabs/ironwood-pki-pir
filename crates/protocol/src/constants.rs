@@ -76,29 +76,25 @@ pub const BUNDLE_REGISTRATION_ACTIONS_MAX: u32 = 8;
 /// Optional per-block `ZKR1` cap (`32 KiB/block`: <= 27 keys/blk, <= 41.3 GB/yr @ 25s).
 pub const BLOCK_OPAQUE_BYTES_MAX: u32 = 32_768;
 
-// --- Payment Discovery (`ZKD1`) per-action & PIR geometry bounds ---
+// --- Payment Discovery (prefix-free `deliveryLen = 1,120`) & PIR geometry bounds ---
 
-/// Magic header for NU9 v1 per-action PQ payment discovery (`"ZKD1" || tag || kem_ct || hint`).
-pub const DISCOVERY_MAGIC: [u8; 4] = *b"ZKD1";
-/// Discovery action header width in bytes (`"ZKD1"` magic only).
-pub const DISCOVERY_HEADER_BYTES: u32 = 4;
 /// Truncated discovery tag length in bytes (`128`-bit tag binding off-chain receiver or channel).
 pub const DISCOVERY_TAG_BYTES: u32 = 16;
-/// Encrypted note/recovery hint length in bytes carried alongside `kem_ct`.
-pub const DISCOVERY_HINT_BYTES: u32 = 12;
-/// Exact byte length of one valid `ZKD1` discovery action (`4 + 16 + 1,088 + 12`).
+/// Encrypted note/recovery hint length in bytes carried alongside `kem_ct` (`128`-bit hint).
+pub const DISCOVERY_HINT_BYTES: u32 = 16;
+/// Exact byte length of one prefix-free discovery entry (`tag(16) || kem_ct(1,088) || hint(16)`).
 pub const DISCOVERY_ACTION_BYTES: u32 = 1_120;
 /// Width of block height, tx index, and action index fields in `DiscoveryEntry` (`u32 LE` each).
 pub const DISCOVERY_COORD_BYTES: u32 = 4;
 /// Fixed PIR discovery entry size in bytes:
-/// `tag(16) || kem_ct(1,088) || hint(12) || height(4) || tx_index(4) || action_index(4)`.
-pub const DISCOVERY_ENTRY_BYTES: u32 = 1_128;
-/// Maximum discovery entries packed into one 8,192 B row (`7 * 1,128 = 7,896 B`).
+/// `tag(16) || kem_ct(1,088) || hint(16) || height(4) || tx_index(4) || action_index(4)`.
+pub const DISCOVERY_ENTRY_BYTES: u32 = 1_132;
+/// Maximum discovery entries packed into one 8,192 B row (`7 * 1,132 = 7,924 B`).
 pub const DISCOVERY_ROW_ENTRIES_COUNT_MAX: u32 = 7;
-/// Byte span of the 7 entry slots in one discovery row (`7 * 1,128 = 7,896`).
-pub const DISCOVERY_ROW_ENTRIES_BYTES: u32 = 7_896;
-/// Mandatory trailing zero-padding byte count per discovery row (`8,192 - 7,896 = 296`).
-pub const DISCOVERY_ROW_PADDING_BYTES: u32 = 296;
+/// Byte span of the 7 entry slots in one discovery row (`7 * 1,132 = 7,924`).
+pub const DISCOVERY_ROW_ENTRIES_BYTES: u32 = 7_924;
+/// Mandatory trailing zero-padding byte count per discovery row (`8,192 - 7,924 = 268`).
+pub const DISCOVERY_ROW_PADDING_BYTES: u32 = 268;
 /// Target accepted `ZKD1` entries that seals the current adaptive Discovery PIR span.
 ///
 /// At `10,000` entries across `4,096` rows (`7` slots/row = `28,672` slots), average row occupancy
@@ -117,7 +113,7 @@ pub const DISCOVERY_SPAN_BLOCKS_MAX: u32 = 3_456;
 /// under single-tag flood spam.
 pub const DISCOVERY_SPAN_ENTRIES_HARD_MAX: u32 =
     DISCOVERY_SPAN_ENTRIES_TARGET + ZIP218_BLOCK_ACTIONS_MAX - 1;
-/// Hard byte cap on one span's serialized public overflow list (`10,329 * 1,128 = 11,651,112 B`).
+/// Hard byte cap on one span's serialized public overflow list (`10,329 * 1,132 = 11,692,428 B`).
 pub const DISCOVERY_OVERFLOW_BYTES_MAX: u32 =
     DISCOVERY_SPAN_ENTRIES_HARD_MAX * DISCOVERY_ENTRY_BYTES;
 /// BLAKE2b-256 16-byte personalization for deriving an account's network-scoped ML-KEM root key.
@@ -214,15 +210,10 @@ const_assert!(BLOCK_STATE_RING_SLOTS_COUNT == FINALITY_DEPTH_BLOCKS + 1);
 const_assert!(REPLAY_BLOCKS_PER_TICK_MAX > PUBLISH_INTERVAL_BLOCKS);
 const_assert!(PUBLICATIONS_RETAINED_COUNT == 2);
 
-// --- Mandatory Payment Discovery (`ZKD1`) compile-time invariants ---
+// --- Mandatory Payment Discovery compile-time invariants ---
 
-const_assert!(DISCOVERY_HEADER_BYTES == DISCOVERY_MAGIC.len() as u32);
 const_assert!(
-    DISCOVERY_ACTION_BYTES
-        == DISCOVERY_HEADER_BYTES
-            + DISCOVERY_TAG_BYTES
-            + KEM_CIPHERTEXT_BYTES
-            + DISCOVERY_HINT_BYTES
+    DISCOVERY_ACTION_BYTES == DISCOVERY_TAG_BYTES + KEM_CIPHERTEXT_BYTES + DISCOVERY_HINT_BYTES
 );
 const_assert!(DISCOVERY_ACTION_BYTES <= ACTION_OPAQUE_BYTES_MAX);
 const_assert!(
@@ -237,11 +228,11 @@ const_assert!(
 );
 const_assert!(DISCOVERY_ROW_ENTRIES_BYTES <= ROW_BYTES);
 const_assert!(DISCOVERY_ROW_PADDING_BYTES == ROW_BYTES - DISCOVERY_ROW_ENTRIES_BYTES);
-const_assert!(DISCOVERY_ROW_PADDING_BYTES == 296);
+const_assert!(DISCOVERY_ROW_PADDING_BYTES == 268);
 const_assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 10_000);
 const_assert!(DISCOVERY_SPAN_BLOCKS_MAX == 3_456);
 const_assert!(DISCOVERY_SPAN_ENTRIES_HARD_MAX == 10_329);
-const_assert!(DISCOVERY_OVERFLOW_BYTES_MAX == 11_651_112);
+const_assert!(DISCOVERY_OVERFLOW_BYTES_MAX == 11_692_428);
 const_assert!(
     DISCOVERY_SPAN_ENTRIES_HARD_MAX <= TABLE_ROWS_COUNT * DISCOVERY_ROW_ENTRIES_COUNT_MAX
 );

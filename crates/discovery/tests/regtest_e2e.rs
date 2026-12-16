@@ -44,7 +44,7 @@ struct AlicePaymentOutput {
     payment_height: u32,
     first_contact_tag: DiscoveryTag,
     kem_ct: [u8; KEM_CIPHERTEXT_BYTES as usize],
-    hint: [u8; 12],
+    hint: [u8; 16],
     ss_alice: [u8; 32],
     ecdh_ss: [u8; 32],
     ephemeral_key: [u8; 32],
@@ -212,16 +212,16 @@ async fn alice_pay_bob(
         &parsed_short.pk_d,
         &parsed_short.digest,
     );
-    let hint = [0x5Au8; 12];
-    let zkd1_payload = encode_discovery_action(fc_tag, &kem_ct, &hint);
+    let hint = [0x5Au8; 16];
+    let delivery_payload = encode_discovery_action(fc_tag, &kem_ct, &hint);
 
     // Equal-length NU9 bundle: action 1 carries a genuine throwaway ML-KEM-768 ciphertext.
     let dummy_ct = dummy_ml_kem_delivery_ciphertext().expect("throwaway ML-KEM-768 ct");
     let dummy_payload =
-        encode_discovery_action(DiscoveryTag::from_bytes([0xEE; 16]), &dummy_ct, &[0x99; 12]);
+        encode_discovery_action(DiscoveryTag::from_bytes([0xEE; 16]), &dummy_ct, &[0x99; 16]);
     let delivery_digest = ironwood_delivery_digest_from_entries(
         DISCOVERY_ACTION_BYTES,
-        &[&zkd1_payload, &dummy_payload],
+        &[&delivery_payload, &dummy_payload],
     )
     .expect("NU9 delivery digest");
     let dummy_sibling_hash = delivery_entry_hash(&dummy_payload).expect("dummy entry hash");
@@ -234,7 +234,7 @@ async fn alice_pay_bob(
         &parsed_short.diversifier,
         &parsed_short.pk_d,
         &parsed_short.digest,
-        &zkd1_payload,
+        &delivery_payload,
         &ephemeral_key,
         &cmx,
         &ecdh_ss,
@@ -247,7 +247,7 @@ async fn alice_pay_bob(
             BlockAction {
                 tx_index: 1,
                 action_index: 0,
-                opaque_bytes: zkd1_payload.to_vec(),
+                opaque_bytes: delivery_payload.to_vec(),
             },
             BlockAction {
                 tx_index: 1,

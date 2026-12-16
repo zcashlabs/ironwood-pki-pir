@@ -2,7 +2,7 @@
 
 use ironwood_pki_protocol::{
     BLOCK_OPAQUE_BYTES_MAX, DATA_TABLE_ENTRIES_COUNT_MAX, DEDUP_PROBE_STEPS_MAX,
-    DISCOVERY_ACTION_BYTES, DISCOVERY_MAGIC, EncapsulationKey, FINALITY_DEPTH_BLOCKS, KEY_BYTES,
+    DISCOVERY_ACTION_BYTES, EncapsulationKey, FINALITY_DEPTH_BLOCKS, KEY_BYTES,
     KeyDigest, MUTABLE_TABLES_DIFF_MAX, REGISTRATION_ACTION_BYTES, REGISTRATION_MAGIC,
     REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES, SlotAddress, TableState, decode_row_entry,
     encode_registration_action, running_hash_initial, running_hash_update, u32_to_usize,
@@ -140,13 +140,12 @@ fn ingest_filters_mixed_actions_and_enforces_block_bounds() {
     assert!(pre_outcome.ignored_actions_count == 1);
     assert!(sm.block_state(99).is_some());
 
-    // Mixed activation block 100: valid, duplicate, ZKD1 ignored, malformed len, invalid FIPS-203.
+    // Mixed activation block 100: valid, duplicate, discovery ignored, malformed len, invalid mod.
     let k1 = encode_registration_action(&make_valid_key(10));
     let k2 = encode_registration_action(&make_valid_key(20));
     let bad_mod = make_invalid_modulus_action(30);
     let short_zkr = *b"ZKR1short";
-    let mut zkd = [0u8; DISCOVERY_ACTION_BYTES as usize];
-    zkd[0..4].copy_from_slice(&DISCOVERY_MAGIC);
+    let zkd = [0xAAu8; DISCOVERY_ACTION_BYTES as usize];
 
     let actions = [
         BlockAction { tx_index: 0, action_index: 0, opaque_bytes: &k1 },

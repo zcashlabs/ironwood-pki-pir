@@ -56,7 +56,7 @@ Adaptive discovery span
 
 Overflow list
 
-: The canonical sequence of 1,128-byte `DiscoveryEntry` records whose target
+: The canonical sequence of 1,132-byte `DiscoveryEntry` records whose target
   PIR row already held 7 entries during span ingestion, committed by
   `overflow_sha256` and served alongside the PIR table so zero payments are
   ever lost to row collisions.
@@ -97,6 +97,11 @@ Ironwood delivery field [^ironwood-delivery]:
   public on-chain $\underline{\mathsf{ek}}$ values from computing a recipient's
   tag, plus ratcheted follow-up tags (`tag_c`) derived from the established
   ML-KEM shared secret.
+* **Prefix-free uniform delivery encoding (`deliveryLen = 1120`).** Each
+  delivery entry carries `tag(16) || kem_ct(1088) || hint(16)` with no
+  cleartext type prefix, aligned with the wallet guidance of
+  [^ironwood-delivery]. Non-payment actions in the same bundle carry genuine
+  throwaway ML-KEM-768 ciphertexts.
 * **Adaptive count-or-day span sealing.** Deterministic block-aligned spans
   that seal at 10,000 total indexed actions or 3,456 blocks (one day at
   ZIP 218's 25-second block spacing [^zip-0218]), reducing server RAM and
@@ -161,12 +166,12 @@ trial decapsulation or fund-loss hazards.
   and may attempt to withhold spans, replay stale maps, serve tampered rows or
   overflow bytes, or induce retries.
 * A *passive chain observer* archives every on-chain transaction, every public
-  `ZKR1` encapsulation key from [^pki-pir], and every `ZKD1` delivery entry,
-  and may hold a future cryptographically relevant quantum computer (CRQC)
-  capable of breaking Pallas discrete logarithms.
+  `ZKR1` encapsulation key from [^pki-pir], and every `deliveryLen = 1120`
+  payment delivery entry, and may hold a future cryptographically relevant
+  quantum computer (CRQC) capable of breaking Pallas discrete logarithms.
 * A *spam or targeted-collision adversary* pays transaction fees to flood a
-  single discovery tag or random tags with valid `ZKD1` actions to trigger row
-  overflows, inflate overflow lists, or exhaust publisher RAM.
+  single discovery tag or random tags with `deliveryLen = 1120` actions to
+  trigger row overflows, inflate overflow lists, or exhaust publisher RAM.
 * A *sender-side or network reorg adversary* triggers chain reorganizations up
   to full-node rollback limits or copies a valid `vDelivery[i]` entry into an
   unrelated transaction action.
@@ -176,9 +181,10 @@ trial decapsulation or fund-loss hazards.
 * **Private single-server retrieval:** Under the security of the native P8
   `reinspiring` PIR scheme, a query host cannot determine which of the 4,096
   rows in a span a client queried.
-* **Zero dropped payments:** Every valid on-chain `ZKD1` action in a span is
-  retrievable either in its deterministic 7-slot PIR row or in the span's
-  authenticated overflow list, even under adversarial single-tag flooding.
+* **Zero dropped payments:** Every on-chain `deliveryLen = 1120` discovery
+  action in a span is retrievable either in its deterministic 7-slot PIR row or
+  in the span's authenticated overflow list, even under adversarial single-tag
+  flooding.
 * **Bounded overflow under spam:** Counting both PIR-placed and overflowed
   actions toward the 10,000-action span seal threshold bounds every span's
   overflow list to at most 10,329 entries (~11.1 MiB) regardless of attacker
@@ -199,8 +205,8 @@ trial decapsulation or fund-loss hazards.
 * **Protection against an adversary holding the recipient's full public
   address:** Anyone who obtains the complete receiver
   $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}}, \underline{\mathsf{D}})$
-  can compute `tag_0` and observe first-contact `ZKD1` actions directed to that
-  address. Subsequent payments using bilateral `tag_c` ($c \ge 1$) are
+  can compute `tag_0` and observe first-contact delivery actions directed to
+  that address. Subsequent payments using bilateral `tag_c` ($c \ge 1$) are
   unlinkable to third parties.
 * **Availability if all archival copies of `vDelivery` are pruned:** If every
   full node prunes `vDelivery` for an historical block and no archival
@@ -240,12 +246,15 @@ typically 0 bytes under low traffic or ~17 KB at 10,000 random entries), so
 downloading the overflow list reveals nothing about which tag a wallet is
 seeking.
 
-## Cleartext `ZKD1` prefix (regtest POC)
+## Prefix-free uniform delivery bytes
 
-The 4-byte ASCII `"ZKD1"` prefix defined below distinguishes discovery actions
-from `"ZKR1"` registration actions on regtest while sharing one `vDelivery`
-facility. Before Mainnet activation, wallets SHOULD migrate to a prefix-free
-uniform delivery encoding aligned with [^ironwood-delivery] (see [Open Issues]).
+Aligned with the wallet guidance of [^ironwood-delivery], payment delivery
+entries carry no cleartext magic prefix: every `deliveryLen = 1120` entry
+consists solely of `tag(16) || kem_ct(1088) || hint(16)`. Because `ZKR1`
+registrations use `deliveryLen = 1188` [^pki-pir], discovery indexers select
+payment delivery entries cleanly by length (`deliveryLen == 1120`) without
+trial-parsing. Whether a future version should add an explicit namespace prefix
+remains listed in [Open Issues].
 
 
 # Requirements
@@ -257,9 +266,9 @@ uniform delivery encoding aligned with [^ironwood-delivery] (see [Open Issues]).
    seal spans strictly at block boundaries using only canonical chain data,
    achieving `<= 1` table/day at low volume and `<= 10,329` indexed actions per
    table under ZIP 218 block saturation.
-3. **Lossless retrieval:** No valid on-chain `ZKD1` payment may be silently
-   dropped due to row collisions; PIR plus the span's authenticated overflow
-   list MUST return every matching entry.
+3. **Lossless retrieval:** No on-chain `deliveryLen = 1120` payment action may
+   be silently dropped due to row collisions; PIR plus the span's authenticated
+   overflow list MUST return every matching entry.
 4. **Fail-closed untrusted I/O:** Publishers and clients MUST bound all
    streamed HTTP responses, verify `X-Map-Sha256`, `public_sha256`,
    `overflow_sha256`, strict `0x00` PIR row padding, and trusted chain
@@ -318,35 +327,32 @@ key $\underline{\mathsf{dk}}_i$.
 Wallets MUST NOT persist raw random ML-KEM keypairs without seed derivation
 for any address intended to be recoverable from a seed phrase.
 
-## On-chain discovery delivery encoding (`ZKD1`)
+## On-chain discovery delivery encoding (`deliveryLen = 1120`)
 
 Discovery actions ride in the NU9 Ironwood delivery field `vDelivery`
-[^ironwood-delivery] with `deliveryLen = 1120`:
+[^ironwood-delivery] with `deliveryLen = 1120` and no cleartext type prefix:
 
 | Field | Length (bytes) | Encoding |
 | --- | ---: | --- |
-| `magic` | 4 | ASCII `"ZKD1"` (`0x5a 0x4b 0x44 0x31`) |
 | `tag` | 16 | 128-bit discovery tag (`DiscoveryTag`) |
 | `kem_ct` | 1,088 | FIPS 203 ML-KEM-768 ciphertext |
-| `hint` | 12 | Encrypted note/recovery hint bytes |
+| `hint` | 16 | 128-bit encrypted note/recovery hint bytes |
 | **Total** | **1,120** | Exact action `vDelivery[i]` length |
 
 Every publisher scans all non-coinbase transactions in each canonical block
 from `activation_height` onward in strict `(tx_index, action_index)` order:
 
-1. If `vDelivery[i]` has fewer than 4 bytes or its first 4 bytes are not
-   `"ZKD1"`, ignore it silently (this includes `"ZKR1"` registration actions).
-2. If its first 4 bytes are `"ZKD1"` and `len(vDelivery[i]) != 1120`, count it
-   as malformed and skip it.
-3. Construct the 1,128-byte `DiscoveryEntry` by stamping `(height, tx_index, action_index)`.
-   If all 1,128 bytes are zero (impossible for any valid `height >= 1` or
+1. If `len(vDelivery[i]) != 1120`, ignore the action silently (this includes
+   `1,188`-byte `"ZKR1"` registration actions and empty delivery bundles).
+2. Construct the 1,132-byte `DiscoveryEntry` by stamping `(height, tx_index, action_index)`.
+   If all 1,132 bytes are zero (impossible for any valid `height >= 1` or
    non-zero field), count as malformed and skip.
-4. Otherwise index the entry into the active adaptive discovery span.
+3. Otherwise index the entry into the active adaptive discovery span.
 
-Non-payment actions (such as change outputs or padding actions) in the same
-equal-length `deliveryLen = 1120` Ironwood bundle MUST carry `"ZKD1"`, a fresh
-16-byte random tag, a genuine ML-KEM-768 ciphertext encapsulated to a fresh
-throwaway keypair, and 12 random hint bytes.
+Non-payment actions (such as change outputs, legacy-recipient outputs, or
+padding actions) in the same equal-length `deliveryLen = 1120` Ironwood bundle
+MUST carry a fresh 16-byte random tag, a genuine ML-KEM-768 ciphertext
+encapsulated to a fresh throwaway keypair, and 16 random hint bytes.
 
 ## Discovery tag derivation
 
@@ -378,10 +384,10 @@ contiguous, non-overlapping adaptive spans indexed by zero-based `epoch_id`:
 
 | Parameter | Value | Meaning |
 | --- | ---: | --- |
-| `DISCOVERY_SPAN_ENTRIES_TARGET` | `10,000` | Total valid `ZKD1` actions (PIR + overflow) sealing a span |
+| `DISCOVERY_SPAN_ENTRIES_TARGET` | `10,000` | Total discovery actions (PIR + overflow) sealing a span |
 | `DISCOVERY_SPAN_BLOCKS_MAX` | `3,456` | Maximum blocks per span (1 day at ZIP 218 25 s spacing) |
 | `DISCOVERY_SPAN_ENTRIES_HARD_MAX` | `10,329` | Hard cap (`9,999 + 330` ZIP 218 actions in closing block) |
-| `DISCOVERY_OVERFLOW_BYTES_MAX` | `11,651,112` | Hard byte cap on one span's overflow list (`10,329 * 1,128`) |
+| `DISCOVERY_OVERFLOW_BYTES_MAX` | `11,692,428` | Hard byte cap on one span's overflow list (`10,329 * 1,132`) |
 | `FINALITY_DEPTH_BLOCKS` | `1,000` | Finality depth matching Zebra and Zakura rollback ceiling |
 
 ### Deterministic close-after-ingest rule
@@ -395,11 +401,12 @@ Blocks are NEVER split across two spans:
    * If the latest span has `closed == true`, open a new span `epoch_id + 1`
      with `start_height = h`, `end_height = h`, `closed = false`.
    * Otherwise extend the current open span by setting `end_height = h`.
-3. Ingest all valid `ZKD1` actions of block $h$ into the active span.
+3. Ingest all `deliveryLen = 1120` discovery actions of block $h$ into the
+   active span.
 4. After ingesting block $h$, let
    $\mathsf{total\_indexed} = \mathsf{entries\_count} + \mathsf{overflow\_count}$
-   be the span's cumulative valid `ZKD1` actions (both PIR-placed and
-   overflowed). Set `closed = true` if and only if:
+   be the span's cumulative discovery actions (both PIR-placed and overflowed).
+   Set `closed = true` if and only if:
    $$\mathsf{total\_indexed} \ge 10000 \quad\text{or}\quad (h - \mathsf{start\_height} + 1) \ge 3456$$
 
 ### Span lifecycle states
@@ -445,17 +452,17 @@ On a reorganization to inclusive common ancestor $h_{\text{common}}$ within
 Each Discovery PIR span uses the native P8 `reinspiring` geometry: 4,096 rows
 of 8,192 bytes (`33,554,432` bytes raw, `~160.17 MiB` prepared in RAM).
 
-### `DiscoveryEntry` layout (1,128 bytes)
+### `DiscoveryEntry` layout (1,132 bytes)
 
 | Field | Length (bytes) | Encoding |
 | --- | ---: | --- |
 | `tag` | 16 | 128-bit `DiscoveryTag` |
 | `kem_ct` | 1,088 | FIPS 203 ML-KEM-768 ciphertext |
-| `hint` | 12 | Encrypted hint bytes |
+| `hint` | 16 | 128-bit encrypted hint bytes |
 | `height` | 4 | `u32` little-endian block height |
 | `tx_index` | 4 | `u32` little-endian transaction index in block |
 | `action_index` | 4 | `u32` little-endian Ironwood action index in bundle |
-| **Total** | **1,128** | Fixed slot size |
+| **Total** | **1,132** | Fixed slot size |
 
 ### Row addressing and strict zero padding
 
@@ -463,9 +470,9 @@ Each valid `DiscoveryEntry` in span `epoch_id` maps deterministically to row:
 
 $$\mathsf{row\_index} = \mathsf{u32\_LE}(\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/row\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{tag})[0..4]) \bmod 4096$$
 
-Each 8,192-byte row holds up to **7** contiguous entries (`7 * 1,128 = 7,896`
-bytes) in canonical arrival order. All unoccupied slots through byte 7,896 and
-all trailing 296 bytes (`7,896..8,192`) MUST be strictly `0x00`. Clients MUST
+Each 8,192-byte row holds up to **7** contiguous entries (`7 * 1,132 = 7,924`
+bytes) in canonical arrival order. All unoccupied slots through byte 7,924 and
+all trailing 268 bytes (`7,924..8,192`) MUST be strictly `0x00`. Clients MUST
 reject any decrypted row containing a non-zero padding byte or a gap between
 occupied slots.
 
@@ -477,7 +484,7 @@ If `row_index` already holds 7 entries when a valid `DiscoveryEntry` arrives:
    span's lossless overflow list in exact canonical chain order
    `(height, tx_index, action_index)`, and `overflow_count` is incremented.
 2. The span's canonical overflow payload is the exact concatenation of its
-   `overflow_count` encoded 1,128-byte `DiscoveryEntry` records (0 bytes when
+   `overflow_count` encoded 1,132-byte `DiscoveryEntry` records (0 bytes when
    `overflow_count == 0`).
 3. `overflow_sha256` is the SHA-256 digest of that byte sequence
    (`SHA-256("")` when `overflow_count == 0`).
@@ -526,7 +533,7 @@ hex, HTTP `404` if unknown, or HTTP `503` while catching up.
 
 ### `GET /discovery/v1/overflow/{session_id}`
 
-Returns the exact `overflow_count * 1,128`-byte canonical overflow payload for
+Returns the exact `overflow_count * 1,132`-byte canonical overflow payload for
 `session_id` (`Content-Type: application/octet-stream`,
 `Cache-Control: public, max-age=31536000, immutable`), HTTP `400` on invalid
 hex, HTTP `404` if unknown, or HTTP `503` while catching up.
@@ -559,16 +566,16 @@ $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
    `[start_height, end_height]`, and collect all entries with `entry.tag == tag`.
 3. **Lossless overflow merge.** If `overflow_count > 0` for that span, fetch
    `GET /discovery/v1/overflow/{session_id}` (or read from the client's bounded
-   `session_id` cache) with a streaming cap of `overflow_count * 1,128` bytes
+   `session_id` cache) with a streaming cap of `overflow_count * 1,132` bytes
    (`<= DISCOVERY_OVERFLOW_BYTES_MAX`), verify `SHA-256(body) == overflow_sha256`,
    verify every record's non-zero fields, height bounds, and strict canonical
    chain ordering `(height, tx_index, action_index)`, and append all records
    with `entry.tag == tag`. If `overflow_count == 0`, skip the HTTP request.
 4. **Delivery entry authentication.** Before decrypting a note, recipients
-   SHOULD authenticate the PIR-retrieved `ZKD1` bytes against the transaction's
-   consensus-committed `ironwood_delivery_digest` using `deliveryLen = 1120`,
-   `action_index`, and the bundle's sibling 32-byte `entry_hash` values
-   [^ironwood-delivery].
+   SHOULD authenticate the PIR-retrieved `1,120`-byte delivery entry against
+   the transaction's consensus-committed `ironwood_delivery_digest` using
+   `deliveryLen = 1120`, `action_index`, and the bundle's sibling 32-byte
+   `entry_hash` values [^ironwood-delivery].
 5. **Decapsulation and action-bound hybrid KDF.** Decapsulate `kem_ct` with
    the matching $\underline{\mathsf{dk}}_i$ to obtain $\underline{\mathsf{ss}}$.
    Compute the classical ECDH shared secret $\underline{\mathsf{ecdh\_ss}}$
@@ -656,12 +663,12 @@ entries/row).
 ## Counting overflow toward the seal threshold
 
 If adaptive sealing checked only PIR-placed `entries_count >= 10000`, an
-attacker sending 330 `ZKD1` actions per block with the exact same tag would
-fill only 7 PIR slots and push 323 entries/block into overflow across all
-3,456 blocks—creating a 1.28 GB overflow list in a single span. Sealing on
+attacker sending 330 `deliveryLen = 1120` actions per block with the exact same
+tag would fill only 7 PIR slots and push 323 entries/block into overflow across
+all 3,456 blocks—creating a 1.29 GB overflow list in a single span. Sealing on
 `entries_count + overflow_count >= 10000` closes that vector completely: even
 under pure single-tag flooding, the span seals after 31 blocks with at most
-10,329 total entries (`<= 11.1 MiB`), while costing the attacker the full
+10,329 total entries (`<= 11.15 MiB`), while costing the attacker the full
 ZIP 317 Revision 4 fee (`6,000 zat/action`, ~68.4 ZEC/day at saturation).
 
 ## Why lossless public overflow is practical
@@ -690,7 +697,7 @@ spans (`~11.4 GiB/yr` raw at 10K tx/day) and archival full nodes.
 * **Untrusted inputs and streaming bounds.** Publishers MUST treat on-chain
   `vDelivery` bytes as untrusted without aborting ingestion. Clients MUST cap
   streamed HTTP response sizes before allocation (4 MiB for maps, 45,056 bytes
-  for setups, `overflow_count * 1,128` capped at `11,651,112` bytes for
+  for setups, `overflow_count * 1,132` capped at `11,692,428` bytes for
   overflow, 10,292 bytes for query replies) and MUST fail closed on any
   integrity or ordering violation.
 * **Overflow canonical ordering check.** Clients MUST verify that every record
@@ -756,10 +763,14 @@ overflow payloads will be added before this draft moves to Proposed status.
 
 # Open Issues
 
-* **Removing the cleartext `ZKD1` prefix.** Replace the 4-byte `"ZKD1"` POC
-  discriminator with a prefix-free uniform delivery layout (such as 32-byte
-  tag + 1,088-byte ML-KEM-768 ciphertext = 1,120 bytes) aligned with the wallet
-  guidance of [^ironwood-delivery].
+* **Prefix-free `deliveryLen = 1120` vs. explicit `"ZKD1"` namespace prefix.**
+  This specification currently uses prefix-free `deliveryLen = 1120` indexing
+  (`tag(16) || kem_ct(1088) || hint(16)`) to avoid public type codes in payment
+  delivery bytes [^ironwood-delivery]. Evaluate with the authors of
+  [^ironwood-delivery] whether an explicit 4-byte prefix (such as `"ZKD1"`) is
+  desirable for clean version/namespace separation if future protocols also
+  select `deliveryLen = 1120`, or whether length-only indexing (and potentially
+  `tag(32) || kem_ct(1088)` without `hint`) is preferred.
 * **Pruning policy and archival incentives for `vDelivery`.** Coordinate with
   [^ironwood-delivery] on minimum `vDelivery` retention windows for standard
   nodes and discoverable archival endpoints for cold `"final"` Discovery spans.

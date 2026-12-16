@@ -615,10 +615,6 @@ impl DiscoveryStateMachine {
         for action in actions {
             match parse_discovery_action(&action.opaque_bytes) {
                 DiscoveryActionOutcome::Ignored => {}
-                DiscoveryActionOutcome::MalformedLength { .. } => {
-                    malformed += 1;
-                    self.malformed_actions_total += 1;
-                }
                 DiscoveryActionOutcome::Valid(payload) => {
                     let entry =
                         payload.to_entry(height, action.tx_index, action.action_index);

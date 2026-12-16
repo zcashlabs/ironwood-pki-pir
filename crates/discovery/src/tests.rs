@@ -40,7 +40,7 @@ fn make_discovery_action(
     let tag = ironwood_pki_protocol::DiscoveryTag::from_bytes([tag_byte; 16]);
     let mut ct = [ct_seed; KEM_CIPHERTEXT_BYTES as usize];
     ct[0] = tag_byte ^ ct_seed;
-    let hint = [ct_seed; 12];
+    let hint = [ct_seed; 16];
     let payload = encode_discovery_action(tag, &ct, &hint);
     BlockAction {
         tx_index,
@@ -56,7 +56,7 @@ fn state_machine_ignores_zkr1_counts_malformed_and_enforces_7_slot_overflow() {
     let wallet = IronwoodWalletIdentity::from_seed([1u8; 11], [2u8; 32], [3u8; 64]).unwrap();
     let reg_payload = encode_registration_action(wallet.ek()).to_vec();
 
-    // 10 entries with identical tag -> 7 accepted into row, 3 explicitly counted as overflow.
+    // 10 entries with identical tag -> 7 accepted into row, 3 overflowed; non-1,120 B ignored.
     let mut actions = vec![
         BlockAction {
             tx_index: 1,
@@ -66,7 +66,7 @@ fn state_machine_ignores_zkr1_counts_malformed_and_enforces_7_slot_overflow() {
         BlockAction {
             tx_index: 1,
             action_index: 1,
-            opaque_bytes: b"ZKD1short".to_vec(),
+            opaque_bytes: b"non_discovery_short".to_vec(),
         },
     ];
     for idx in 0..10u32 {
@@ -77,10 +77,10 @@ fn state_machine_ignores_zkr1_counts_malformed_and_enforces_7_slot_overflow() {
     assert_eq!(outcome.epoch_id, Some(0));
     assert_eq!(outcome.accepted_entries_count, DISCOVERY_ROW_ENTRIES_COUNT_MAX);
     assert_eq!(outcome.overflow_entries_count, 3);
-    assert_eq!(outcome.malformed_actions_count, 1);
+    assert_eq!(outcome.malformed_actions_count, 0);
     assert_eq!(state.total_entries_count(), 7);
     assert_eq!(state.total_overflow_count(), 3);
-    assert_eq!(state.malformed_actions_total(), 1);
+    assert_eq!(state.malformed_actions_total(), 0);
     assert_eq!(state.epoch_counts(0).unwrap(), (7, 3));
 
     let mut table_buf = vec![0u8; u32_to_usize(TABLE_BYTES)];
@@ -265,7 +265,7 @@ async fn real_native_p8_discovery_pir_roundtrip_over_live_http() {
     let ek_digest = wallet.ek_digest(&TEST_GENESIS);
     let tag = first_contact_tag(&TEST_GENESIS, &wallet.diversifier, &wallet.pk_d, &ek_digest);
     let (kem_ct, ss_alice) = ml_kem_encapsulate(wallet.ek()).unwrap();
-    let hint = [0x33u8; 12];
+    let hint = [0x33u8; 16];
     let action_bytes = encode_discovery_action(tag, &kem_ct, &hint);
 
     let blk_action = BlockAction {
@@ -688,7 +688,7 @@ async fn lossless_overflow_recovery_freshness_and_deterministic_kem_restore() {
     let mut expected_secrets = Vec::new();
     for idx in 0..10u32 {
         let (ct, ss) = ml_kem_encapsulate(w_orig.ek()).unwrap();
-        let payload = encode_discovery_action(tag, &ct, &[idx as u8; 12]);
+        let payload = encode_discovery_action(tag, &ct, &[idx as u8; 16]);
         actions.push(BlockAction {
             tx_index: 1 + idx,
             action_index: 0,
@@ -740,7 +740,7 @@ fn adaptive_count_triggered_sealing_and_reorg_across_seal_boundary() {
             let payload = encode_discovery_action(
                 ironwood_pki_protocol::DiscoveryTag::from_bytes(tag),
                 &ct,
-                &[1u8; 12],
+                &[1u8; 16],
             );
             actions.push(BlockAction {
                 tx_index: 1 + idx,

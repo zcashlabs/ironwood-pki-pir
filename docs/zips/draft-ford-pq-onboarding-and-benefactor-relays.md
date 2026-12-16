@@ -312,7 +312,7 @@ When flushing a batch of $1 \le k \le 8$ queued keys, the relay MUST:
    $\underline{\mathsf{D}}$.
 3. Construct a dedicated NU9 Ironwood delivery bundle [^ironwood-delivery]
    with `deliveryLen = 1188` containing exactly $k$ `ZKR1` actions and zero
-   payment or `ZKD1` actions, funded from the relay's own shielded balance.
+   payment discovery actions, funded from the relay's own shielded balance.
 
 ## Normative wallet privacy and custody rules
 
