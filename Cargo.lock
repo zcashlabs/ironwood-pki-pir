@@ -1057,6 +1057,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
+name = "ironwood-dst"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "ironwood-pki-discovery",
+ "ironwood-pki-pir",
+ "ironwood-pki-protocol",
+ "ironwood-pki-relay",
+ "ironwood-pki-state",
+ "ml-kem",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ironwood-pki-discovery"
 version = "0.1.0"
 dependencies = [
