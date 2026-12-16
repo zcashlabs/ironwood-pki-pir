@@ -15,8 +15,7 @@ use ironwood_pki_pir::{
 };
 use ironwood_pki_protocol::{
     CONFIRMATION_DEPTH_BLOCKS, DISCOVERY_ACTION_BYTES, DiscoveryTag, REGISTRATION_ACTION_BYTES,
-    SHORT_RECEIVER_BYTES, ShortReceiver, channel_tag, discovery_epoch_id, encode_discovery_action,
-    first_contact_tag,
+    SHORT_RECEIVER_BYTES, ShortReceiver, channel_tag, encode_discovery_action, first_contact_tag,
 };
 use ironwood_pki_relay::{
     AdmissionProof, BenefactorRelay, ClientId, InMemoryDuplicateChecker, RELAY_HOLD_SECONDS_MAX,
@@ -37,7 +36,7 @@ struct PkiStage {
 }
 
 struct PaymentStage {
-    epoch: u32,
+    payment_height: u32,
     tag: DiscoveryTag,
     ss_alice: [u8; 32],
     note_key_alice: [u8; 32],
@@ -210,13 +209,12 @@ async fn run_alice_payment(pki: &PkiStage, chain: &mut InMemoryRegtestChain) -> 
             opaque_bytes: zkd1.to_vec(),
         }])
         .expect("mine ZKD1");
-    let epoch = discovery_epoch_id(pay_blk.height, POC_ACTIVATION).expect("epoch");
     println!(
         "[4] Alice fetched ek (1 PIR query), encapsulated ML-KEM-768, mined ZKD1 ({} B) tag={tag}",
         zkd1.len()
     );
     PaymentStage {
-        epoch,
+        payment_height: pay_blk.height,
         tag,
         ss_alice,
         note_key_alice,
@@ -250,8 +248,13 @@ async fn main() {
 
     let mut disc_client =
         DiscoveryPirClient::new_http(disc_url.clone(), disc_engine).expect("client");
+    let disc_map = disc_client.fetch_map().await.expect("fetch discovery map");
+    let epoch = disc_map
+        .epoch_for_height(pay.payment_height)
+        .expect("adaptive span covers payment height")
+        .epoch_id;
     let entries = disc_client
-        .query_tag(pay.epoch, pay.tag)
+        .query_tag(epoch, pay.tag)
         .await
         .expect("discovery query");
     assert!(entries.len() == 1);

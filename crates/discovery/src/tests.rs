@@ -6,10 +6,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ironwood_pki_protocol::{
-    ACTION_OPAQUE_BYTES_MAX, DISCOVERY_EPOCH_BLOCKS, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
-    FINALITY_DEPTH_BLOCKS, KEM_CIPHERTEXT_BYTES, P8_PUBLIC_SETUP_BYTES, SessionId, TABLE_BYTES,
-    TableState, channel_tag, encode_discovery_action, encode_registration_action,
-    first_contact_tag, u32_to_usize,
+    ACTION_OPAQUE_BYTES_MAX, DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_SPAN_BLOCKS_MAX,
+    DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET, FINALITY_DEPTH_BLOCKS,
+    KEM_CIPHERTEXT_BYTES, P8_PUBLIC_SETUP_BYTES, SessionId, TABLE_BYTES, TableState, channel_tag,
+    encode_discovery_action, encode_registration_action, first_contact_tag, u32_to_usize,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -150,17 +150,16 @@ fn state_machine_reorg_inclusive_h_common_restores_entries_overflow_and_hash() {
 
 #[test]
 fn state_machine_rejects_reorg_beyond_finality_and_negative_inputs() {
-    let config = DiscoveryConfig::new(TEST_GENESIS, 1, 36);
+    let config = DiscoveryConfig::new(TEST_GENESIS, 1, 4);
     let mut state = DiscoveryStateMachine::new(config);
-    for h in 0..=(FINALITY_DEPTH_BLOCKS + DISCOVERY_EPOCH_BLOCKS + 5) {
+    for h in 0..=(DISCOVERY_SPAN_BLOCKS_MAX + FINALITY_DEPTH_BLOCKS + 5) {
         state.ingest_block(h, [h as u8; 32], &[]).unwrap();
     }
     let tip = state.last_height().unwrap();
-    // Epoch 0 ended at height 128, so at tip >= 1128 epoch 0 is Final.
-    assert_eq!(
-        DiscoveryEpochDescriptor::epoch_state(1, 0, tip),
-        TableState::Final
-    );
+    // Span 0 sealed after 3,456 blocks (height 3,456), so at tip >= 4,456 span 0 is Final.
+    assert_eq!(state.epoch_bounds(0).unwrap(), (1, DISCOVERY_SPAN_BLOCKS_MAX, true));
+    assert_eq!(state.epoch_state_at(0, tip).unwrap(), TableState::Final);
+    assert_eq!(state.active_epochs_count(), 2);
 
     let err = state.reorg_to(tip - FINALITY_DEPTH_BLOCKS - 1).unwrap_err();
     assert!(matches!(err, DiscoveryError::ReorgBeyondFinality { .. }));
@@ -417,7 +416,7 @@ async fn host_rejects_mismatched_session_catchup_and_final_epoch_mutation() {
     ));
     host.set_catching_up(false);
 
-    for h in 2..=(DISCOVERY_EPOCH_BLOCKS + FINALITY_DEPTH_BLOCKS + 2) {
+    for h in 2..=(DISCOVERY_SPAN_BLOCKS_MAX + FINALITY_DEPTH_BLOCKS + 2) {
         state.ingest_block(h, [h as u8; 32], &[]).unwrap();
     }
     let final_map = host.publish_from_state(&mut state).unwrap();
@@ -428,8 +427,9 @@ async fn host_rejects_mismatched_session_catchup_and_final_epoch_mutation() {
     forged_rows_sha[0] ^= 0xFF;
     forged_map.epochs[0] = DiscoveryEpochDescriptor::new(
         &TEST_GENESIS,
-        1,
         0,
+        forged_map.epochs[0].start_height,
+        forged_map.epochs[0].end_height,
         forged_map.anchor_height,
         forged_map.epochs[0].entries_count,
         forged_map.epochs[0].overflow_count,
@@ -583,7 +583,8 @@ fn malformed_discovery_map_anchor_and_overflow_return_err_without_panicking() {
         profile: ironwood_pki_protocol::PROFILE_ID.to_owned(),
         genesis_hash: TEST_GENESIS,
         activation_height: 100,
-        epoch_blocks: DISCOVERY_EPOCH_BLOCKS,
+        span_blocks_max: DISCOVERY_SPAN_BLOCKS_MAX,
+        span_entries_target: DISCOVERY_SPAN_ENTRIES_TARGET,
         anchor_height: 50,
         anchor_hash: [0x11; 32],
         total_entries_count: 0,
@@ -592,7 +593,7 @@ fn malformed_discovery_map_anchor_and_overflow_return_err_without_panicking() {
         epochs: vec![DiscoveryEpochDescriptor {
             epoch_id: 0,
             start_height: 100,
-            end_height: 100 + DISCOVERY_EPOCH_BLOCKS - 1,
+            end_height: 100,
             entries_count: 0,
             overflow_count: 0,
             state: TableState::Open,
@@ -607,14 +608,118 @@ fn malformed_discovery_map_anchor_and_overflow_return_err_without_panicking() {
         Err(DiscoveryError::IntegrityMismatch { .. })
     ));
 
-    let mut overflow_doc = bad_anchor;
-    overflow_doc.activation_height = u32::MAX - 10;
-    overflow_doc.anchor_height = u32::MAX;
-    let overflow_json = serde_json::to_string(&overflow_doc).unwrap();
+    // Span exceeding DISCOVERY_SPAN_BLOCKS_MAX or DISCOVERY_SPAN_ENTRIES_HARD_MAX fails cleanly.
+    let mut too_wide = bad_anchor.clone();
+    too_wide.anchor_height = 100 + DISCOVERY_SPAN_BLOCKS_MAX;
+    too_wide.epochs[0].end_height = 100 + DISCOVERY_SPAN_BLOCKS_MAX;
     assert!(matches!(
-        DiscoveryMapDocument::from_canonical_json(&overflow_json),
+        too_wide.validate_invariants(),
         Err(DiscoveryError::IntegrityMismatch { .. })
     ));
+
+    let mut too_full = bad_anchor.clone();
+    too_full.anchor_height = 100;
+    too_full.total_entries_count = DISCOVERY_SPAN_ENTRIES_HARD_MAX + 1;
+    too_full.epochs[0].entries_count = DISCOVERY_SPAN_ENTRIES_HARD_MAX + 1;
+    assert!(matches!(
+        too_full.validate_invariants(),
+        Err(DiscoveryError::IntegrityMismatch { .. })
+    ));
+
+    // Unsealed non-final span or non-contiguous span gap must fail cleanly without panicking.
+    let mut unsealed_gap = bad_anchor;
+    unsealed_gap.anchor_height = 105;
+    unsealed_gap.epochs[0].end_height = 101;
+    unsealed_gap.epochs.push(DiscoveryEpochDescriptor {
+        epoch_id: 1,
+        start_height: 103,
+        end_height: 105,
+        entries_count: 0,
+        overflow_count: 0,
+        state: TableState::Open,
+        rows_sha256: [0x33; 32],
+        public_sha256: [0x44; 32],
+        session_id: SessionId::from_bytes([0x55; 32]),
+    });
+    assert!(matches!(
+        unsealed_gap.validate_invariants(),
+        Err(DiscoveryError::IntegrityMismatch { .. })
+    ));
+}
+
+#[test]
+fn adaptive_count_triggered_sealing_and_reorg_across_seal_boundary() {
+    let config = DiscoveryConfig::new(TEST_GENESIS, 10, 3);
+    let mut state = DiscoveryStateMachine::new(config);
+    let mut reference = DiscoveryStateMachine::new(config);
+
+    // Build 32 blocks of 330 distinct ZKD1 actions (~10,560 total) to trigger the 10,000-entry
+    // count seal well before the 3,456-block daily limit.
+    let mut blocks: Vec<(u32, [u8; 32], Vec<BlockAction>)> = Vec::new();
+    for offset in 0..33u32 {
+        let h = 10 + offset;
+        let mut actions = Vec::with_capacity(330);
+        for idx in 0..330u32 {
+            let mut tag = [0u8; 16];
+            tag[0..4].copy_from_slice(&h.to_le_bytes());
+            tag[4..8].copy_from_slice(&idx.to_le_bytes());
+            let ct = [(idx & 0xff) as u8; KEM_CIPHERTEXT_BYTES as usize];
+            let payload = encode_discovery_action(
+                ironwood_pki_protocol::DiscoveryTag::from_bytes(tag),
+                &ct,
+                &[1u8; 12],
+            );
+            actions.push(BlockAction {
+                tx_index: 1 + idx,
+                action_index: 0,
+                opaque_bytes: payload.to_vec(),
+            });
+        }
+        blocks.push((h, [offset as u8; 32], actions));
+    }
+
+    let mut seal_height = None;
+    for (h, hash, actions) in &blocks {
+        let out = state.ingest_block(*h, *hash, actions).unwrap();
+        if seal_height.is_none() && state.epoch_bounds(0).unwrap().2 {
+            seal_height = Some(*h);
+            assert_eq!(out.epoch_id, Some(0));
+        }
+    }
+    let seal_h = seal_height.expect("count trigger must seal span 0");
+    let (s0_start, s0_end, s0_closed) = state.epoch_bounds(0).unwrap();
+    assert_eq!(s0_start, 10);
+    assert_eq!(s0_end, seal_h);
+    assert!(s0_closed);
+    let (s0_entries, _) = state.epoch_counts(0).unwrap();
+    assert!(s0_entries >= DISCOVERY_SPAN_ENTRIES_TARGET);
+    assert!(s0_entries <= DISCOVERY_SPAN_ENTRIES_HARD_MAX);
+    assert_eq!(state.active_epochs_count(), 2);
+    assert_eq!(state.epoch_for_height(seal_h), Some(0));
+    assert_eq!(state.epoch_for_height(seal_h + 1), Some(1));
+
+    // Reorg back to seal_h - 1: span 1 must disappear and span 0 must reopen cleanly.
+    let reorg_target = seal_h - 1;
+    state.reorg_to(reorg_target).unwrap();
+    assert_eq!(state.active_epochs_count(), 1);
+    assert_eq!(state.epoch_bounds(0).unwrap(), (10, reorg_target, false));
+
+    // Reference ingests blocks 10..=reorg_target fresh and must match state byte-for-byte.
+    for (h, hash, actions) in blocks.iter().take((reorg_target - 10 + 1) as usize) {
+        reference.ingest_block(*h, *hash, actions).unwrap();
+    }
+    assert_eq!(state.total_entries_count(), reference.total_entries_count());
+    assert_eq!(state.total_overflow_count(), reference.total_overflow_count());
+    assert_eq!(state.running_hash(), reference.running_hash());
+    assert_eq!(state.epoch_bounds(0).unwrap(), reference.epoch_bounds(0).unwrap());
+
+    // Replay the remaining blocks after reorg and verify span 0 seals at the exact same height.
+    for (h, hash, actions) in blocks.iter().skip((reorg_target - 10 + 1) as usize) {
+        state.ingest_block(*h, *hash, actions).unwrap();
+    }
+    state.finish_catchup();
+    assert_eq!(state.active_epochs_count(), 2);
+    assert_eq!(state.epoch_bounds(0).unwrap(), (10, seal_h, true));
 }
 
 #[test]

@@ -114,8 +114,9 @@ single-server Private Information Retrieval (PIR) lookup protocol
 * **Companion Payment Discovery PIR (`ZKD1`, `/discovery/v1`).** To support
   end-to-end private note discovery without trial-decapsulating every on-chain
   output against independent per-address ML-KEM keys, this ZIP also specifies
-  an epoch-indexed discovery PIR profile over 32-block epochs sized for the
-  ZIP 218 block action limit [^zip-0218].
+  an adaptive count-or-day span discovery PIR profile (sealing at 10,000
+  entries or 3,456 blocks, i.e., one day at 25-second spacing, sized for the
+  ZIP 218 block action limit [^zip-0218]).
 
 This ZIP does not change Zcash consensus rules, the Ironwood circuit, or note
 commitments. Receiving post-quantum private payments prior to on-chain key
@@ -156,9 +157,9 @@ non-standardized lattice modifications, but introduces two ecosystem problems:
 3. **Private payment discovery under independent keys.** Standard ML-KEM does
    not support key diversification; a wallet with hundreds of unlinkable
    addresses would otherwise run hundreds of decapsulations per on-chain
-   action. Indexing delivery entries by discovery tag in 32-block PIR epochs
-   lets recipients discover first-contact and follow-up ciphertexts privately
-   without scanning every output with every secret key.
+   action. Indexing delivery entries by discovery tag in adaptive count-or-day
+   PIR spans lets recipients discover first-contact and follow-up ciphertexts
+   privately without scanning every output with every secret key.
 
 
 # Threat Model
@@ -542,7 +543,7 @@ and an independently trusted chain view $(h_{\text{tip}}, \underline{\mathsf{anc
 
 To support end-to-end private note discovery alongside `/registry/v1`, a
 companion discovery PIR profile indexes NU9 delivery entries carrying ML-KEM-768
-ciphertexts across fixed 32-block epochs (`DISCOVERY_EPOCH_BLOCKS = 32`):
+ciphertexts across deterministic adaptive count-or-day spans:
 
 * **Discovery delivery entry (`ZKD1`, `deliveryLen = 1120`):**
   `"ZKD1"(4) || tag(16) || kem_ct(1088) || hint(12)`. Non-payment actions in
@@ -554,15 +555,32 @@ ciphertexts across fixed 32-block epochs (`DISCOVERY_EPOCH_BLOCKS = 32`):
     $$\mathsf{tag}_0 = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk_d}} \mathbin{\|} \underline{\mathsf{D}})[0..16]$$
   * Bilateral follow-up channel tag for counter $c \ge 1$:
     $$\mathsf{tag}_c = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ss}} \mathbin{\|} c_{\text{u64 LE}})[0..16]$$
-* **Epoch PIR table geometry:** Block height $h \ge \mathsf{activation\_height}$
-  belongs to $\mathsf{epoch\_id} = \lfloor (h - \mathsf{activation\_height}) / 32 \rfloor$.
-  Each 1,128-byte `DiscoveryEntry`
+* **Adaptive count-or-day span sealing:** Span `0` opens at
+  `activation_height`. Blocks are never split across spans. After ingesting
+  all valid `ZKD1` actions of block $h$ into the active span `epoch_id`
+  (covering inclusive heights $[\mathsf{start\_height}, h]$), that span seals
+  (`closed = true`) if and only if either:
+  * its accepted entry count reaches `DISCOVERY_SPAN_ENTRIES_TARGET = 10000`, or
+  * its block length $h - \mathsf{start\_height} + 1$ reaches
+    `DISCOVERY_SPAN_BLOCKS_MAX = 3456` (one day at ZIP 218 25-second spacing).
+
+  When a span is sealed, the next block $h + 1$ opens span `epoch_id + 1` with
+  `start_height = h + 1`. Because each block contains at most 330 Ironwood
+  actions under ZIP 218 [^zip-0218], every span holds at most
+  `DISCOVERY_SPAN_ENTRIES_HARD_MAX = 10329` accepted entries ($9999 + 330$).
+  A sealed span enters `"final"` once
+  $\mathsf{end\_height} + 1000 \le \mathsf{anchor\_height}$. Every span's
+  inclusive `(start_height, end_height)` range is advertised contiguously in
+  `/discovery/v1/map` alongside `span_blocks_max = 3456` and
+  `span_entries_target = 10000`, allowing wallets to verify every span's state
+  and contiguity directly from the map.
+* **Span PIR table geometry:** Each 1,128-byte `DiscoveryEntry`
   (`tag(16) || kem_ct(1088) || hint(12) || height(4) || tx_index(4) || action_index(4)`)
-  is placed in row:
-  $$\mathsf{row\_index} = \mathsf{u16\_LE}(\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/row\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{tag})[0..2]) \bmod 4096$$
+  in span `epoch_id` is placed in row:
+  $$\mathsf{row\_index} = \mathsf{u32\_LE}(\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/row\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{tag})[0..4]) \bmod 4096$$
   Each 8,192-byte row holds up to 7 contiguous entries (`7,896` bytes) followed
   by 296 bytes of strict `0x00` padding (and all unoccupied slots `0x00`). If
-  a row already holds 7 entries, excess entries increment an explicit per-epoch
+  a row already holds 7 entries, excess entries increment an explicit per-span
   `overflow_count` reported in `/discovery/v1/map`.
 * **Entry authentication and action-bound KDF.** Recipients can authenticate
   any PIR-retrieved delivery entry against a trusted transaction's
@@ -603,15 +621,29 @@ therefore costs zero storage efficiency while keeping Pallas discrete-logarithm
 instances off-chain and allowing third-party benefactors to publish `ek`
 without learning the recipient's Ironwood receiver.
 
-## Sizing Discovery PIR epochs for ZIP 218
+## Adaptive count-or-day Discovery PIR spans under ZIP 218
 
 Under ZIP 218 [^zip-0218], a block contains at most 330 Ironwood actions at a
 25-second target block spacing (3,456 blocks and 1,140,480 actions per day).
-A 128-block epoch could therefore contain up to 42,240 actions—exceeding the
-28,672 total slots (`4096 * 7`) of a single 32 MiB P8 table. Sizing epochs at
-32 blocks (~13.3 minutes at 25-second spacing) bounds worst-case epoch traffic
-to $32 \times 330 = 10{,}560$ actions, an average of 2.58 entries per 7-slot
-row even under sustained block saturation.
+Fixed-length epochs face a sharp trade-off: a 128-block epoch can receive up
+to 42,240 actions under block saturation (exceeding the 28,672 total slots of
+one 32 MiB P8 table), whereas a fixed 32-block epoch creates 108 mostly-empty
+tables per day (`506.8 GiB` of 30-day resident server RAM and `271 MB/mo` of
+mobile bandwidth per watched tag at 10,000 payments/day).
+
+Sealing each Discovery span adaptively at `10,000` accepted entries or `3,456`
+blocks (whichever occurs first at a block boundary) solves both regimes
+simultaneously without introducing publisher divergence:
+
+* **Low-to-moderate traffic (10,000 payments/day):** produces 1 span per day
+  (`4.69 GiB` of 30-day resident server RAM and `2.5 MB/mo` of mobile
+  bandwidth per watched tag—a ~100x reduction compared to fixed 32-block
+  epochs).
+* **Sustained ZIP 218 saturation (330 actions/block):** seals a new span every
+  31 blocks (`<= 10,329` accepted entries per span, an average of 2.52 entries
+  per 7-slot row), bounding table fill and row overflow identically to short
+  fixed epochs while preserving 100% deterministic chain-derived span
+  boundaries across independent publishers and reorgs.
 
 ## Unconditional tick publication and finality-aligned sealing
 

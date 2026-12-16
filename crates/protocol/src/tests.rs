@@ -286,11 +286,21 @@ fn discovery_tags_epochs_and_row_index() {
     assert_eq!(DiscoveryTag::from_hex(&hex_str), Ok(tag_base));
     assert!(DiscoveryTag::from_hex(&hex_str.to_uppercase()).is_err());
 
-    // Epoch math (DISCOVERY_EPOCH_BLOCKS = 32) and deterministic row mapping in 0..4,096.
-    assert_eq!(discovery_epoch_id(99, 100), None);
-    assert_eq!(discovery_epoch_id(100, 100), Some(0));
-    assert_eq!(discovery_epoch_id(131, 100), Some(0));
-    assert_eq!(discovery_epoch_id(132, 100), Some(1));
+    // Adaptive count-or-day span sealing predicate (10,000 entries OR 3,456 blocks = 1 day).
+    assert!(!is_discovery_span_sealed(100, 100, 0));
+    assert!(!is_discovery_span_sealed(100, 100, DISCOVERY_SPAN_ENTRIES_TARGET - 1));
+    assert!(is_discovery_span_sealed(100, 100, DISCOVERY_SPAN_ENTRIES_TARGET));
+    assert!(is_discovery_span_sealed(100, 130, DISCOVERY_SPAN_ENTRIES_HARD_MAX));
+    assert!(!is_discovery_span_sealed(
+        100,
+        100 + DISCOVERY_SPAN_BLOCKS_MAX - 2,
+        0
+    ));
+    assert!(is_discovery_span_sealed(
+        100,
+        100 + DISCOVERY_SPAN_BLOCKS_MAX - 1,
+        0
+    ));
 
     let row_e0 = discovery_row_index(&genesis_a, 0, tag_base);
     let row_e1 = discovery_row_index(&genesis_a, 1, tag_base);

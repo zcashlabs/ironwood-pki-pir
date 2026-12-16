@@ -24,9 +24,9 @@ and engineered in TigerStyle.
   and query evaluation, bounded HTTP query host (`/registry/v1`), and `O(1)` wallet client.
 - `crates/relay` (`ironwood-pki-relay`): ZIP 321 `req-pqek` URI codec and bounded non-custodial
   benefactor registration relay planning `1..=8` sorted `ZKR1` NU9 Ironwood actions.
-- `crates/discovery` (`ironwood-pki-discovery`): Epoch-indexed `ZKD1` Payment Discovery PIR
-  state machine, query host, wallet client, regtest ingestion adapter, and end-to-end ML-KEM-768
-  wallet POC.
+- `crates/discovery` (`ironwood-pki-discovery`): Adaptive count-or-day span `ZKD1` Payment Discovery
+  PIR state machine (`10,000` entries or `3,456` blocks = 1 day), query host, wallet client,
+  regtest ingestion adapter, and end-to-end ML-KEM-768 wallet POC.
 - `crates/vopr` (`ironwood-pki-vopr`): Single-threaded, 64-bit-seed deterministic PIR-VOPR
   simulator and genesis-replay reference oracles for PKI and Discovery PIR.
 

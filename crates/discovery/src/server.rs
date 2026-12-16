@@ -14,9 +14,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use ironwood_pki_pir::QueryScratchPool;
 use ironwood_pki_protocol::{
-    DISCOVERY_EPOCH_BLOCKS, DISCOVERY_PROTOCOL_ID, P8_QUERY_REQUEST_BYTES, PROFILE_ID,
-    PUBLICATIONS_RETAINED_COUNT, QUERY_CONCURRENCY_MAX, SessionId, TABLE_BYTES, const_assert,
-    hex32, u32_to_usize,
+    DISCOVERY_PROTOCOL_ID, DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_TARGET,
+    P8_QUERY_REQUEST_BYTES, PROFILE_ID, PUBLICATIONS_RETAINED_COUNT, QUERY_CONCURRENCY_MAX,
+    SessionId, TABLE_BYTES, const_assert, hex32, u32_to_usize,
 };
 
 use crate::error::DiscoveryError;
@@ -152,6 +152,8 @@ fn verify_final_epochs_immutable(
         };
         if next_desc.rows_sha256 != prev_desc.rows_sha256
             || next_desc.session_id != prev_desc.session_id
+            || next_desc.start_height != prev_desc.start_height
+            || next_desc.end_height != prev_desc.end_height
             || !next_desc.state.is_final()
         {
             return Err(DiscoveryError::FinalEpochMutation {
@@ -257,7 +259,8 @@ impl DiscoveryPirHost {
             profile: PROFILE_ID.to_string(),
             genesis_hash: config.genesis_hash,
             activation_height: config.activation_height,
-            epoch_blocks: DISCOVERY_EPOCH_BLOCKS,
+            span_blocks_max: DISCOVERY_SPAN_BLOCKS_MAX,
+            span_entries_target: DISCOVERY_SPAN_ENTRIES_TARGET,
             anchor_height,
             anchor_hash: state.last_block_hash(),
             total_entries_count: state.total_entries_count(),
@@ -283,18 +286,21 @@ impl DiscoveryPirHost {
     ) -> Result<Arc<PublishedEpoch>, DiscoveryError> {
         let config = state.config();
         let (entries_count, overflow_count) = state.epoch_counts(epoch_id)?;
+        let (start_height, end_height, _closed) = state.epoch_bounds(epoch_id)?;
         let dirty = state.is_epoch_dirty(epoch_id)?;
 
         if !dirty
             && let Some(prev_snap) = prev_active
             && let Some(prev_epoch) = prev_snap.epochs_by_id.get(u32_to_usize(epoch_id))
+            && prev_epoch.descriptor.start_height == start_height
             && prev_epoch.descriptor.entries_count == entries_count
             && prev_epoch.descriptor.overflow_count == overflow_count
         {
             let descriptor = DiscoveryEpochDescriptor::new(
                 &config.genesis_hash,
-                config.activation_height,
                 epoch_id,
+                start_height,
+                end_height,
                 anchor_height,
                 entries_count,
                 overflow_count,
@@ -313,8 +319,9 @@ impl DiscoveryPirHost {
         let runtime = Arc::new(self.engine.prepare_table(scratch, &built.row_counts)?);
         let descriptor = DiscoveryEpochDescriptor::new(
             &config.genesis_hash,
-            config.activation_height,
             epoch_id,
+            built.start_height,
+            built.end_height,
             anchor_height,
             built.entries_count,
             built.overflow_count,

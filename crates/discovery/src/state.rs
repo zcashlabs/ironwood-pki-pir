@@ -4,12 +4,12 @@
 
 use ironwood_pki_protocol::{
     BLOCK_STATE_RING_SLOTS_COUNT, DISCOVERY_ACTION_BYTES, DISCOVERY_ENTRY_BYTES,
-    DISCOVERY_EPOCH_BLOCKS, DISCOVERY_ROW_ENTRIES_COUNT_MAX, FINALITY_DEPTH_BLOCKS,
-    REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT, TableState,
-    ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX, const_assert, decode_discovery_row,
-    discovery_epoch_id, discovery_row_index, encode_discovery_row, parse_discovery_action,
-    sha256_bytes, u32_to_usize, usize_to_u32, verify_discovery_table_zero_padding,
-    DiscoveryActionOutcome, DiscoveryEntry,
+    DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX, DiscoveryActionOutcome,
+    DiscoveryEntry, FINALITY_DEPTH_BLOCKS, REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES, TABLE_BYTES,
+    TABLE_ROWS_COUNT, TableState, ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX,
+    const_assert, decode_discovery_row, discovery_row_index, encode_discovery_row,
+    is_discovery_span_sealed, parse_discovery_action, sha256_bytes, u32_to_usize, usize_to_u32,
+    verify_discovery_table_zero_padding,
 };
 use sha2::{Digest, Sha256};
 
@@ -19,16 +19,15 @@ use crate::map::DiscoveryEpochDescriptor;
 
 /// Maximum valid `ZKD1` actions per NU9 block under ZIP 218 (`330` Ironwood actions/block).
 pub const DISCOVERY_ACTIONS_PER_BLOCK_MAX: u32 = ZIP218_BLOCK_ACTIONS_MAX;
-/// Maximum `ZKD1` entries that can arrive across one 32-block discovery epoch (`32 * 330`).
-pub const DISCOVERY_EPOCH_ENTRIES_MAX: u32 =
-    DISCOVERY_EPOCH_BLOCKS * DISCOVERY_ACTIONS_PER_BLOCK_MAX;
+/// Hard upper bound on accepted `ZKD1` entries in one adaptive discovery span (`10,329`).
+pub const DISCOVERY_EPOCH_ENTRIES_MAX: u32 = DISCOVERY_SPAN_ENTRIES_HARD_MAX;
 /// Domain separator for the sequential discovery `running_hash`.
 pub const DISCOVERY_RUNNING_HASH_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/hash\0";
 
 const_assert!(
     DISCOVERY_ACTIONS_PER_BLOCK_MAX * DISCOVERY_ACTION_BYTES <= ZIP218_BLOCK_DELIVERY_BYTES_MAX
 );
-const_assert!(DISCOVERY_EPOCH_ENTRIES_MAX == 10_560);
+const_assert!(DISCOVERY_EPOCH_ENTRIES_MAX == 10_329);
 const_assert!(DISCOVERY_EPOCH_ENTRIES_MAX <= TABLE_ROWS_COUNT * DISCOVERY_ROW_ENTRIES_COUNT_MAX);
 const_assert!(BLOCK_STATE_RING_SLOTS_COUNT == FINALITY_DEPTH_BLOCKS + 1);
 
@@ -83,6 +82,8 @@ struct DiscoveryBlockState {
     occupied: bool,
     height: u32,
     block_hash: [u8; 32],
+    epoch_id: Option<u32>,
+    epoch_closed_after_block: bool,
     total_entries_count: u32,
     total_overflow_count: u64,
     block_overflow_count: u32,
@@ -94,6 +95,8 @@ impl DiscoveryBlockState {
         occupied: false,
         height: 0,
         block_hash: [0u8; 32],
+        epoch_id: None,
+        epoch_closed_after_block: false,
         total_entries_count: 0,
         total_overflow_count: 0,
         block_overflow_count: 0,
@@ -110,8 +113,11 @@ struct IndexedEntry {
     slot_index: u32,
 }
 
-/// Pre-allocated per-epoch bucket index (`4,096` rows x `7` slots each).
+/// Pre-allocated per-span bucket index (`4,096` rows x `7` slots each).
 struct EpochIndex {
+    start_height: u32,
+    end_height: u32,
+    closed: bool,
     entries_count: u32,
     overflow_count: u32,
     dirty: bool,
@@ -138,6 +144,9 @@ impl EpochIndex {
         assert!(row_counts.len() == u32_to_usize(TABLE_ROWS_COUNT));
         assert!(row_slots.len() == u32_to_usize(TABLE_ROWS_COUNT));
         Self {
+            start_height: 0,
+            end_height: 0,
+            closed: false,
             entries_count: 0,
             overflow_count: 0,
             dirty: true,
@@ -167,10 +176,12 @@ pub struct ReorgOutcome {
     pub truncated_overflow_count: u64,
 }
 
-/// Deterministic summary of one epoch's materialized 32 MiB table.
+/// Deterministic summary of one adaptive span's materialized 32 MiB table.
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct BuiltEpochTable {
     pub epoch_id: u32,
+    pub start_height: u32,
+    pub end_height: u32,
     pub entries_count: u32,
     pub overflow_count: u32,
     pub state: TableState,
@@ -339,8 +350,82 @@ impl DiscoveryStateMachine {
         Ok((epoch.entries_count, epoch.overflow_count))
     }
 
+    /// Returns `(start_height, end_height, closed)` for an active adaptive span.
+    pub fn epoch_bounds(&self, epoch_id: u32) -> Result<(u32, u32, bool), DiscoveryError> {
+        if epoch_id >= self.active_epochs_count {
+            return Err(DiscoveryError::EpochNotFound { epoch_id });
+        }
+        let epoch = &self.epochs[u32_to_usize(epoch_id)];
+        assert!(epoch.start_height <= epoch.end_height);
+        assert!(
+            epoch.closed
+                == is_discovery_span_sealed(
+                    epoch.start_height,
+                    epoch.end_height,
+                    epoch.entries_count,
+                )
+        );
+        Ok((epoch.start_height, epoch.end_height, epoch.closed))
+    }
+
+    /// Returns the lifecycle state (`Open`, `Closed`, or `Final`) of an active span at `anchor`.
+    pub fn epoch_state_at(
+        &self,
+        epoch_id: u32,
+        anchor_height: u32,
+    ) -> Result<TableState, DiscoveryError> {
+        if epoch_id >= self.active_epochs_count {
+            return Err(DiscoveryError::EpochNotFound { epoch_id });
+        }
+        let epoch = &self.epochs[u32_to_usize(epoch_id)];
+        assert!(epoch.start_height <= epoch.end_height);
+        Ok(DiscoveryEpochDescriptor::span_state(
+            epoch.start_height,
+            epoch.end_height,
+            epoch.entries_count,
+            anchor_height,
+        ))
+    }
+
+    /// Finds the active span ID covering block `height`, if ingested post-activation.
+    pub fn epoch_for_height(&self, height: u32) -> Option<u32> {
+        let active = u32_to_usize(self.active_epochs_count);
+        if active == 0 || height < self.config.activation_height {
+            return None;
+        }
+        let slice = &self.epochs[..active];
+        let idx = slice.partition_point(|ep| ep.end_height < height);
+        let ep = slice.get(idx)?;
+        if height < ep.start_height || height > ep.end_height {
+            return None;
+        }
+        let epoch_id = usize_to_u32(idx).expect("epoch_id fits u32");
+        assert!(epoch_id < self.active_epochs_count);
+        Some(epoch_id)
+    }
+
+    /// Resolves `(epoch_id, opens_new_epoch)` for a post-activation block without mutating state.
+    fn target_span_for_block(&self, height: u32) -> Option<(u32, bool)> {
+        assert!(self.active_epochs_count <= self.config.epochs_capacity_max);
+        if height < self.config.activation_height {
+            return None;
+        }
+        if self.active_epochs_count == 0 {
+            return Some((0, true));
+        }
+        let last_id = self.active_epochs_count - 1;
+        let last_epoch = &self.epochs[u32_to_usize(last_id)];
+        assert!(height == last_epoch.end_height + 1);
+        if last_epoch.closed {
+            Some((last_id + 1, true))
+        } else {
+            Some((last_id, false))
+        }
+    }
+
     /// Ingests one canonical block's non-coinbase Ironwood actions, indexing valid `ZKD1`
-    /// discovery payloads into their epoch's bounded `4,096 x 7` row buckets.
+    /// discovery payloads into the current adaptive count-or-day span (`<= 10,000` target entries
+    /// or `<= 3,456` blocks).
     pub fn ingest_block(
         &mut self,
         height: u32,
@@ -350,20 +435,38 @@ impl DiscoveryStateMachine {
         self.validate_next_height(height)?;
         let _opaque_bytes = validate_block_actions(height, actions)?;
 
-        let epoch_opt = discovery_epoch_id(height, self.config.activation_height);
+        let span_target = self.target_span_for_block(height);
         let mut accepted_entries_count: u32 = 0;
         let mut overflow_entries_count: u32 = 0;
         let mut malformed_actions_count: u32 = 0;
+        let mut epoch_closed_after_block = false;
 
-        if let Some(epoch_id) = epoch_opt {
+        if let Some((epoch_id, opens_new_epoch)) = span_target {
             self.validate_epoch_and_entry_capacity(height, epoch_id, actions)?;
-            if epoch_id + 1 > self.active_epochs_count {
+            if opens_new_epoch {
+                let epoch = &mut self.epochs[u32_to_usize(epoch_id)];
+                assert!(epoch.entries_count == 0);
+                assert!(epoch.overflow_count == 0);
+                epoch.start_height = height;
+                epoch.end_height = height;
+                epoch.closed = false;
+                epoch.dirty = true;
                 self.active_epochs_count = epoch_id + 1;
+            } else {
+                let epoch = &mut self.epochs[u32_to_usize(epoch_id)];
+                assert!(height == epoch.end_height + 1);
+                epoch.end_height = height;
             }
             let counts = self.ingest_epoch_actions(height, epoch_id, actions)?;
             accepted_entries_count = counts.0;
             overflow_entries_count = counts.1;
             malformed_actions_count = counts.2;
+
+            let epoch = &mut self.epochs[u32_to_usize(epoch_id)];
+            let sealed =
+                is_discovery_span_sealed(epoch.start_height, epoch.end_height, epoch.entries_count);
+            epoch.closed = sealed;
+            epoch_closed_after_block = sealed;
         }
 
         let slot_idx = u32_to_usize(height % BLOCK_STATE_RING_SLOTS_COUNT);
@@ -371,6 +474,8 @@ impl DiscoveryStateMachine {
             occupied: true,
             height,
             block_hash,
+            epoch_id: span_target.map(|(eid, _)| eid),
+            epoch_closed_after_block,
             total_entries_count: self.total_entries_count(),
             total_overflow_count: self.total_overflow_count,
             block_overflow_count: overflow_entries_count,
@@ -383,7 +488,7 @@ impl DiscoveryStateMachine {
         assert!(self.total_entries_count() <= self.config.entries_capacity_max);
         Ok(IngestBlockOutcome {
             height,
-            epoch_id: epoch_opt,
+            epoch_id: span_target.map(|(eid, _)| eid),
             accepted_entries_count,
             overflow_entries_count,
             malformed_actions_count,
@@ -617,18 +722,12 @@ impl DiscoveryStateMachine {
         let truncated_overflow = self.rollback_ring_slots(common_ancestor_height, tip_height)?;
         let truncated_entries =
             self.rollback_entries_tail(tip_height, ancestor_slot.total_entries_count)?;
+        self.rollback_span_metadata(common_ancestor_height, &ancestor_slot);
 
         self.running_hash = ancestor_slot.running_hash;
         self.total_overflow_count = ancestor_slot.total_overflow_count;
         self.last_height = Some(common_ancestor_height);
         self.last_block_hash = ancestor_slot.block_hash;
-        self.active_epochs_count = match discovery_epoch_id(
-            common_ancestor_height,
-            self.config.activation_height,
-        ) {
-            Some(epoch_id) => epoch_id + 1,
-            None => 0,
-        };
         self.catching_up = true;
 
         assert!(self.total_entries_count() == ancestor_slot.total_entries_count);
@@ -641,8 +740,50 @@ impl DiscoveryStateMachine {
         })
     }
 
+    /// Resets any completely rolled-back spans and restores the common ancestor span's bounds.
+    fn rollback_span_metadata(
+        &mut self,
+        common_ancestor_height: u32,
+        ancestor_slot: &DiscoveryBlockState,
+    ) {
+        let new_active_epochs = match ancestor_slot.epoch_id {
+            Some(eid) => eid + 1,
+            None => 0,
+        };
+        assert!(new_active_epochs <= self.active_epochs_count);
+        for eid in new_active_epochs..self.active_epochs_count {
+            let epoch = &mut self.epochs[u32_to_usize(eid)];
+            assert!(epoch.entries_count == 0);
+            assert!(epoch.overflow_count == 0);
+            epoch.start_height = 0;
+            epoch.end_height = 0;
+            epoch.closed = false;
+            epoch.dirty = true;
+        }
+        if let Some(anc_eid) = ancestor_slot.epoch_id {
+            let epoch = &mut self.epochs[u32_to_usize(anc_eid)];
+            if epoch.end_height != common_ancestor_height
+                || epoch.closed != ancestor_slot.epoch_closed_after_block
+            {
+                epoch.end_height = common_ancestor_height;
+                epoch.closed = ancestor_slot.epoch_closed_after_block;
+                epoch.dirty = true;
+            }
+            assert!(epoch.start_height <= epoch.end_height);
+            assert!(
+                epoch.closed
+                    == is_discovery_span_sealed(
+                        epoch.start_height,
+                        epoch.end_height,
+                        epoch.entries_count,
+                    )
+            );
+        }
+        self.active_epochs_count = new_active_epochs;
+    }
+
     /// Pre-checks that no block in `(common_ancestor_height + 1)..=tip_height` belongs to a
-    /// finalized epoch so `reorg_to` is strictly atomic on `FinalEpochMutation`.
+    /// finalized span so `reorg_to` is strictly atomic on `FinalEpochMutation`.
     fn verify_reorg_finality(
         &self,
         common_ancestor_height: u32,
@@ -654,12 +795,8 @@ impl DiscoveryStateMachine {
             let slot = self.ring[slot_idx];
             assert!(slot.occupied);
             assert!(slot.height == height);
-            if let Some(epoch_id) = discovery_epoch_id(height, self.config.activation_height) {
-                let state = DiscoveryEpochDescriptor::epoch_state(
-                    self.config.activation_height,
-                    epoch_id,
-                    tip_height,
-                );
+            if let Some(epoch_id) = slot.epoch_id {
+                let state = self.epoch_state_at(epoch_id, tip_height)?;
                 if state.is_final() {
                     return Err(DiscoveryError::FinalEpochMutation { epoch_id });
                 }
@@ -683,12 +820,8 @@ impl DiscoveryStateMachine {
             let slot = self.ring[slot_idx];
             assert!(slot.occupied);
             assert!(slot.height == height);
-            if let Some(epoch_id) = discovery_epoch_id(height, self.config.activation_height) {
-                let state = DiscoveryEpochDescriptor::epoch_state(
-                    self.config.activation_height,
-                    epoch_id,
-                    tip_height,
-                );
+            if let Some(epoch_id) = slot.epoch_id {
+                let state = self.epoch_state_at(epoch_id, tip_height)?;
                 if state.is_final() {
                     return Err(DiscoveryError::FinalEpochMutation { epoch_id });
                 }
@@ -716,17 +849,14 @@ impl DiscoveryStateMachine {
 
         for _ in 0..truncated {
             let indexed = self.entries.pop().expect("entries length matches target delta");
-            let state = DiscoveryEpochDescriptor::epoch_state(
-                self.config.activation_height,
-                indexed.epoch_id,
-                tip_height,
-            );
-            if state.is_final() {
+            let epoch = &mut self.epochs[u32_to_usize(indexed.epoch_id)];
+            let finality_boundary =
+                u64::from(epoch.end_height) + u64::from(FINALITY_DEPTH_BLOCKS);
+            if epoch.closed && finality_boundary <= u64::from(tip_height) {
                 return Err(DiscoveryError::FinalEpochMutation {
                     epoch_id: indexed.epoch_id,
                 });
             }
-            let epoch = &mut self.epochs[u32_to_usize(indexed.epoch_id)];
             let row_usize = u32_to_usize(indexed.row_index);
             let count = u32::from(epoch.row_counts[row_usize]);
             assert!(count == indexed.slot_index + 1);
@@ -780,14 +910,17 @@ impl DiscoveryStateMachine {
 
         verify_discovery_table_zero_padding(table_out, &epoch.row_counts)?;
         let rows_sha256 = sha256_bytes(table_out);
-        let state = DiscoveryEpochDescriptor::epoch_state(
-            self.config.activation_height,
-            epoch_id,
+        let state = DiscoveryEpochDescriptor::span_state(
+            epoch.start_height,
+            epoch.end_height,
+            epoch.entries_count,
             anchor_height,
         );
         assert!(rows_sha256 == sha256_bytes(table_out));
         Ok(BuiltEpochTable {
             epoch_id,
+            start_height: epoch.start_height,
+            end_height: epoch.end_height,
             entries_count: epoch.entries_count,
             overflow_count: epoch.overflow_count,
             state,

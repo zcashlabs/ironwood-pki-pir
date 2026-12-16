@@ -99,11 +99,22 @@ pub const DISCOVERY_ROW_ENTRIES_COUNT_MAX: u32 = 7;
 pub const DISCOVERY_ROW_ENTRIES_BYTES: u32 = 7_896;
 /// Mandatory trailing zero-padding byte count per discovery row (`8,192 - 7,896 = 296`).
 pub const DISCOVERY_ROW_PADDING_BYTES: u32 = 296;
-/// Number of consecutive blocks indexed into one discovery PIR epoch table.
+/// Target accepted `ZKD1` entries that seals the current adaptive Discovery PIR span.
 ///
-/// Sized for ZIP 218 (`330` Ironwood actions/block): `32 * 330 = 10,560` worst-case actions/epoch
-/// stays well below one `32 MiB` P8 table's `28,672` slots (`4,096 * 7`, ~2.58 avg entries/row).
-pub const DISCOVERY_EPOCH_BLOCKS: u32 = 32;
+/// At `10,000` entries across `4,096` rows (`7` slots/row = `28,672` slots), average row occupancy
+/// is `2.44` entries/row (row overflow probability `< 0.5%`), packing ~3.2x more payments per
+/// `32 MiB` table than low-traffic fixed epochs while bounding worst-case spam spans to ~31 blocks.
+pub const DISCOVERY_SPAN_ENTRIES_TARGET: u32 = 10_000;
+/// Maximum consecutive blocks indexed into one adaptive Discovery PIR span (`1 day` at 25 s
+/// blocks under ZIP 218: `86,400 / 25 = 3,456`), bounding stale-span wait time during low traffic.
+pub const DISCOVERY_SPAN_BLOCKS_MAX: u32 = 3_456;
+/// Hard upper bound on accepted `ZKD1` entries in one adaptive Discovery PIR span.
+///
+/// Because spans seal at block boundaries after ingesting a block that pushes `entries_count` to
+/// `>= DISCOVERY_SPAN_ENTRIES_TARGET`, a span can hold at most `(10,000 - 1) + 330 = 10,329`
+/// accepted entries under ZIP 218 (`2.52` avg entries/row vs `7` slots/row).
+pub const DISCOVERY_SPAN_ENTRIES_HARD_MAX: u32 =
+    DISCOVERY_SPAN_ENTRIES_TARGET + ZIP218_BLOCK_ACTIONS_MAX - 1;
 
 // --- Fixed PKI PIR table geometry (native P8 reinspiring profile: 32 MiB raw) ---
 
@@ -218,10 +229,11 @@ const_assert!(
 const_assert!(DISCOVERY_ROW_ENTRIES_BYTES <= ROW_BYTES);
 const_assert!(DISCOVERY_ROW_PADDING_BYTES == ROW_BYTES - DISCOVERY_ROW_ENTRIES_BYTES);
 const_assert!(DISCOVERY_ROW_PADDING_BYTES == 296);
-const_assert!(DISCOVERY_EPOCH_BLOCKS == 32);
+const_assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 10_000);
+const_assert!(DISCOVERY_SPAN_BLOCKS_MAX == 3_456);
+const_assert!(DISCOVERY_SPAN_ENTRIES_HARD_MAX == 10_329);
 const_assert!(
-    DISCOVERY_EPOCH_BLOCKS * ZIP218_BLOCK_ACTIONS_MAX
-        <= TABLE_ROWS_COUNT * DISCOVERY_ROW_ENTRIES_COUNT_MAX
+    DISCOVERY_SPAN_ENTRIES_HARD_MAX <= TABLE_ROWS_COUNT * DISCOVERY_ROW_ENTRIES_COUNT_MAX
 );
 const_assert!(MAX_DELIVERY_LEN == ACTION_OPAQUE_BYTES_MAX);
 const_assert!(ZIP218_BLOCK_DELIVERY_BYTES_MAX == 675_840);

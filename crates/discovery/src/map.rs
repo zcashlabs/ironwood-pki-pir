@@ -1,8 +1,9 @@
 //! Canonical `/discovery/v1/map` document and epoch descriptors for Payment Discovery PIR.
 
 use ironwood_pki_protocol::{
-    DISCOVERY_EPOCH_BLOCKS, DISCOVERY_PROTOCOL_ID, FINALITY_DEPTH_BLOCKS, PROFILE_ID, SessionId,
-    TableState, discovery_session_id, hex32, sha256_bytes, u32_to_usize,
+    DISCOVERY_PROTOCOL_ID, DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX,
+    DISCOVERY_SPAN_ENTRIES_TARGET, FINALITY_DEPTH_BLOCKS, PROFILE_ID, SessionId, TableState,
+    discovery_session_id, hex32, is_discovery_span_sealed, sha256_bytes, u32_to_usize,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,52 +26,44 @@ pub struct DiscoveryEpochDescriptor {
 }
 
 impl DiscoveryEpochDescriptor {
-    /// Fallibly computes the canonical inclusive block range `(start_height, end_height)` for
-    /// `epoch_id`, returning `IntegrityMismatch` if the range overflows `u32`.
-    pub fn checked_epoch_height_bounds(
-        activation_height: u32,
-        epoch_id: u32,
-    ) -> Result<(u32, u32), DiscoveryError> {
-        const { assert!(DISCOVERY_EPOCH_BLOCKS > 0) };
-        let offset = u64::from(epoch_id) * u64::from(DISCOVERY_EPOCH_BLOCKS);
-        let start = u64::from(activation_height) + offset;
-        let end = start + u64::from(DISCOVERY_EPOCH_BLOCKS) - 1;
-        if start > u64::from(u32::MAX) || end > u64::from(u32::MAX) {
-            return Err(DiscoveryError::IntegrityMismatch {
-                context: "epoch height bounds overflow",
-            });
-        }
-        let start_u32 = start as u32;
-        let end_u32 = end as u32;
-        assert!(start_u32 <= end_u32);
-        Ok((start_u32, end_u32))
-    }
-
-    /// Computes the canonical inclusive block range `(start_height, end_height)` for `epoch_id`.
-    pub fn epoch_height_bounds(activation_height: u32, epoch_id: u32) -> (u32, u32) {
-        let (start, end) = Self::checked_epoch_height_bounds(activation_height, epoch_id)
-            .expect("internal epoch height bounds fit in u32");
-        assert!(start <= end);
-        assert!(end - start == DISCOVERY_EPOCH_BLOCKS - 1);
-        (start, end)
-    }
-
-    /// Fallibly derives the lifecycle state of `epoch_id` at `anchor_height`.
-    pub fn checked_epoch_state(
-        activation_height: u32,
-        epoch_id: u32,
+    /// Fallibly derives the lifecycle state of an adaptive Discovery PIR span covering
+    /// `[start_height, end_height]` with `entries_count` accepted entries at `anchor_height`.
+    pub fn checked_span_state(
+        start_height: u32,
+        end_height: u32,
+        entries_count: u32,
         anchor_height: u32,
     ) -> Result<TableState, DiscoveryError> {
-        let (start_height, end_height) =
-            Self::checked_epoch_height_bounds(activation_height, epoch_id)?;
-        assert!(start_height <= end_height);
-        if anchor_height < start_height {
+        const { assert!(DISCOVERY_SPAN_BLOCKS_MAX >= 1) };
+        const { assert!(DISCOVERY_SPAN_ENTRIES_TARGET >= 1) };
+        if start_height > end_height {
             return Err(DiscoveryError::IntegrityMismatch {
-                context: "anchor_height precedes epoch start_height",
+                context: "span start_height exceeds end_height",
             });
         }
-        assert!(anchor_height >= start_height);
-        if anchor_height < end_height {
+        if end_height > anchor_height {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "span end_height exceeds anchor_height",
+            });
+        }
+        let blocks_count = u64::from(end_height) - u64::from(start_height) + 1;
+        if blocks_count > u64::from(DISCOVERY_SPAN_BLOCKS_MAX) {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "span block count exceeds DISCOVERY_SPAN_BLOCKS_MAX",
+            });
+        }
+        if entries_count > DISCOVERY_SPAN_ENTRIES_HARD_MAX {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "span entries_count exceeds DISCOVERY_SPAN_ENTRIES_HARD_MAX",
+            });
+        }
+        let sealed = is_discovery_span_sealed(start_height, end_height, entries_count);
+        if !sealed {
+            if end_height < anchor_height {
+                return Err(DiscoveryError::IntegrityMismatch {
+                    context: "unsealed span ended before anchor_height",
+                });
+            }
             return Ok(TableState::Open);
         }
         let finality_boundary = u64::from(end_height) + u64::from(FINALITY_DEPTH_BLOCKS);
@@ -81,12 +74,17 @@ impl DiscoveryEpochDescriptor {
         }
     }
 
-    /// Derives the lifecycle state of `epoch_id` at `anchor_height`.
-    pub fn epoch_state(activation_height: u32, epoch_id: u32, anchor_height: u32) -> TableState {
-        let state = Self::checked_epoch_state(activation_height, epoch_id, anchor_height)
-            .expect("internal epoch_state arguments valid");
-        let (start_height, _) = Self::epoch_height_bounds(activation_height, epoch_id);
-        assert!(anchor_height >= start_height);
+    /// Derives the lifecycle state of a validated internal Discovery PIR span at `anchor_height`.
+    pub fn span_state(
+        start_height: u32,
+        end_height: u32,
+        entries_count: u32,
+        anchor_height: u32,
+    ) -> TableState {
+        let state = Self::checked_span_state(start_height, end_height, entries_count, anchor_height)
+            .expect("internal span_state arguments valid");
+        assert!(start_height <= end_height);
+        assert!(end_height <= anchor_height);
         state
     }
 
@@ -94,20 +92,20 @@ impl DiscoveryEpochDescriptor {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         genesis_hash: &[u8; 32],
-        activation_height: u32,
         epoch_id: u32,
+        start_height: u32,
+        end_height: u32,
         anchor_height: u32,
         entries_count: u32,
         overflow_count: u32,
         rows_sha256: [u8; 32],
         public_sha256: [u8; 32],
     ) -> Self {
-        let (start_height, end_height) = Self::epoch_height_bounds(activation_height, epoch_id);
-        let state = Self::epoch_state(activation_height, epoch_id, anchor_height);
+        let state = Self::span_state(start_height, end_height, entries_count, anchor_height);
         let session_id =
             discovery_session_id(genesis_hash, epoch_id, &rows_sha256, &public_sha256);
         assert!(start_height <= end_height);
-        assert!(anchor_height >= start_height);
+        assert!(end_height <= anchor_height);
         Self {
             epoch_id,
             start_height,
@@ -121,31 +119,44 @@ impl DiscoveryEpochDescriptor {
         }
     }
 
-    /// Validates this epoch descriptor against the enclosing map header.
+    /// Validates this adaptive span descriptor against the enclosing map header and contiguity.
     pub fn validate(
         &self,
         genesis_hash: &[u8; 32],
-        activation_height: u32,
-        anchor_height: u32,
         expected_epoch_id: u32,
+        expected_start_height: u32,
+        anchor_height: u32,
+        is_last_epoch: bool,
     ) -> Result<(), DiscoveryError> {
         if self.epoch_id != expected_epoch_id {
             return Err(DiscoveryError::IntegrityMismatch {
                 context: "epoch_id sequence",
             });
         }
-        let (start_height, end_height) =
-            Self::checked_epoch_height_bounds(activation_height, self.epoch_id)?;
-        if self.start_height != start_height || self.end_height != end_height {
+        if self.start_height != expected_start_height {
             return Err(DiscoveryError::IntegrityMismatch {
-                context: "epoch height bounds",
+                context: "span start_height contiguity",
             });
         }
-        let expected_state =
-            Self::checked_epoch_state(activation_height, self.epoch_id, anchor_height)?;
+        let expected_state = Self::checked_span_state(
+            self.start_height,
+            self.end_height,
+            self.entries_count,
+            anchor_height,
+        )?;
         if self.state != expected_state {
             return Err(DiscoveryError::IntegrityMismatch {
                 context: "epoch lifecycle state",
+            });
+        }
+        if !is_last_epoch && self.state == TableState::Open {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "non-final span must be sealed",
+            });
+        }
+        if is_last_epoch && self.end_height != anchor_height {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "last span end_height must equal anchor_height",
             });
         }
         let expected_session = discovery_session_id(
@@ -173,7 +184,8 @@ pub struct DiscoveryMapDocument {
     #[serde(with = "hex32")]
     pub genesis_hash: [u8; 32],
     pub activation_height: u32,
-    pub epoch_blocks: u32,
+    pub span_blocks_max: u32,
+    pub span_entries_target: u32,
     pub anchor_height: u32,
     #[serde(with = "hex32")]
     pub anchor_hash: [u8; 32],
@@ -221,40 +233,32 @@ impl DiscoveryMapDocument {
             });
         }
         assert!(doc.protocol == DISCOVERY_PROTOCOL_ID);
-        assert!(doc.epoch_blocks == DISCOVERY_EPOCH_BLOCKS);
+        assert!(doc.span_blocks_max == DISCOVERY_SPAN_BLOCKS_MAX);
         Ok(doc)
     }
 
-    /// Validates all structural and cryptographic invariants of this map document.
+    /// Validates all structural, contiguity, and cryptographic invariants of this map document.
     pub fn validate_invariants(&self) -> Result<(), DiscoveryError> {
-        if self.protocol != DISCOVERY_PROTOCOL_ID {
+        self.validate_header_fields()?;
+        if self.epochs.is_empty() {
+            if self.anchor_height >= self.activation_height {
+                return Err(DiscoveryError::IntegrityMismatch {
+                    context: "missing discovery span at or after activation",
+                });
+            }
+            if self.total_entries_count != 0 || self.total_overflow_count != 0 {
+                return Err(DiscoveryError::IntegrityMismatch {
+                    context: "non-zero counts with empty epochs",
+                });
+            }
+            return Ok(());
+        }
+        if self.anchor_height < self.activation_height {
             return Err(DiscoveryError::IntegrityMismatch {
-                context: "discovery protocol id",
+                context: "epochs present before activation_height",
             });
         }
-        if self.profile != PROFILE_ID {
-            return Err(DiscoveryError::IntegrityMismatch {
-                context: "discovery profile id",
-            });
-        }
-        if self.epoch_blocks != DISCOVERY_EPOCH_BLOCKS {
-            return Err(DiscoveryError::IntegrityMismatch {
-                context: "discovery epoch_blocks",
-            });
-        }
-        let mut entries_sum: u64 = 0;
-        let mut overflow_sum: u64 = 0;
-        for (idx, desc) in self.epochs.iter().enumerate() {
-            let expected_epoch_id = idx as u32;
-            desc.validate(
-                &self.genesis_hash,
-                self.activation_height,
-                self.anchor_height,
-                expected_epoch_id,
-            )?;
-            entries_sum += u64::from(desc.entries_count);
-            overflow_sum += u64::from(desc.overflow_count);
-        }
+        let (entries_sum, overflow_sum) = self.validate_contiguous_spans()?;
         if entries_sum != u64::from(self.total_entries_count) {
             return Err(DiscoveryError::IntegrityMismatch {
                 context: "discovery total_entries_count sum",
@@ -270,12 +274,83 @@ impl DiscoveryMapDocument {
         Ok(())
     }
 
+    /// Validates static protocol, profile, and adaptive span threshold header fields.
+    fn validate_header_fields(&self) -> Result<(), DiscoveryError> {
+        const { assert!(DISCOVERY_SPAN_BLOCKS_MAX == 3_456) };
+        const { assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 10_000) };
+        if self.protocol != DISCOVERY_PROTOCOL_ID {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "discovery protocol id",
+            });
+        }
+        if self.profile != PROFILE_ID {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "discovery profile id",
+            });
+        }
+        if self.span_blocks_max != DISCOVERY_SPAN_BLOCKS_MAX {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "discovery span_blocks_max",
+            });
+        }
+        if self.span_entries_target != DISCOVERY_SPAN_ENTRIES_TARGET {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "discovery span_entries_target",
+            });
+        }
+        Ok(())
+    }
+
+    /// Validates every span descriptor in contiguous `[activation_height..=anchor_height]` order.
+    fn validate_contiguous_spans(&self) -> Result<(u64, u64), DiscoveryError> {
+        assert!(!self.epochs.is_empty());
+        assert!(self.anchor_height >= self.activation_height);
+        let mut expected_start = self.activation_height;
+        let mut entries_sum: u64 = 0;
+        let mut overflow_sum: u64 = 0;
+        for (idx, desc) in self.epochs.iter().enumerate() {
+            let expected_epoch_id = idx as u32;
+            let is_last = idx + 1 == self.epochs.len();
+            desc.validate(
+                &self.genesis_hash,
+                expected_epoch_id,
+                expected_start,
+                self.anchor_height,
+                is_last,
+            )?;
+            entries_sum += u64::from(desc.entries_count);
+            overflow_sum += u64::from(desc.overflow_count);
+            if !is_last {
+                expected_start = desc.end_height.checked_add(1).ok_or(
+                    DiscoveryError::IntegrityMismatch {
+                        context: "span height overflow",
+                    },
+                )?;
+            }
+        }
+        Ok((entries_sum, overflow_sum))
+    }
+
     /// Returns the descriptor for `epoch_id`, if present.
     pub fn epoch(&self, epoch_id: u32) -> Option<&DiscoveryEpochDescriptor> {
         let index = u32_to_usize(epoch_id);
         let descriptor = self.epochs.get(index)?;
         assert!(descriptor.epoch_id == epoch_id);
         assert!(index < self.epochs.len());
+        Some(descriptor)
+    }
+
+    /// Finds the adaptive span descriptor covering block `height`, if present in this map.
+    pub fn epoch_for_height(&self, height: u32) -> Option<&DiscoveryEpochDescriptor> {
+        if self.epochs.is_empty()
+            || height < self.activation_height
+            || height > self.anchor_height
+        {
+            return None;
+        }
+        let idx = self.epochs.partition_point(|desc| desc.end_height < height);
+        let descriptor = self.epochs.get(idx)?;
+        assert!(height >= descriptor.start_height && height <= descriptor.end_height);
         Some(descriptor)
     }
 }

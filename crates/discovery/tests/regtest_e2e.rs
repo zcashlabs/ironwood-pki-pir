@@ -17,7 +17,7 @@ use ironwood_pki_pir::{
 use ironwood_pki_protocol::{
     CONFIRMATION_DEPTH_BLOCKS, DISCOVERY_ACTION_BYTES, DiscoveryTag, KEM_CIPHERTEXT_BYTES,
     REGISTRATION_ACTION_BYTES, SHORT_RECEIVER_BYTES, ShortReceiver, channel_tag,
-    delivery_entry_hash, discovery_epoch_id, encode_discovery_action, first_contact_tag,
+    delivery_entry_hash, encode_discovery_action, first_contact_tag,
     ironwood_delivery_digest_from_entries, verify_delivery_entry_against_digest,
 };
 use ironwood_pki_relay::{
@@ -42,7 +42,6 @@ struct PkiStageOutput {
 
 struct AlicePaymentOutput {
     payment_height: u32,
-    payment_epoch: u32,
     first_contact_tag: DiscoveryTag,
     kem_ct: [u8; KEM_CIPHERTEXT_BYTES as usize],
     hint: [u8; 12],
@@ -257,11 +256,8 @@ async fn alice_pay_bob(
             },
         ])
         .expect("mine NU9 equal-length payment discovery bundle");
-    let payment_epoch = discovery_epoch_id(payment_block.height, POC_ACTIVATION_HEIGHT)
-        .expect("payment block after activation");
     AlicePaymentOutput {
         payment_height: payment_block.height,
-        payment_epoch,
         first_contact_tag: fc_tag,
         kem_ct,
         hint,
@@ -299,10 +295,15 @@ async fn end_to_end_ml_kem_768_pki_and_discovery_regtest_poc() {
 
     let mut disc_client =
         DiscoveryPirClient::new_http(disc_url, disc_engine).expect("valid discovery client");
+    let disc_map = disc_client.fetch_map().await.expect("fetch discovery map");
+    let payment_epoch = disc_map
+        .epoch_for_height(alice.payment_height)
+        .expect("adaptive span covers payment height")
+        .epoch_id;
     let bob_tag = first_contact_tag(&POC_GENESIS, &bob.diversifier, &bob.pk_d, &bob_digest);
     assert_eq!(bob_tag, alice.first_contact_tag);
     let recovered = disc_client
-        .query_tag(alice.payment_epoch, bob_tag)
+        .query_tag(payment_epoch, bob_tag)
         .await
         .expect("Bob privately queries discovery PIR");
     assert_eq!(recovered.len(), 1);

@@ -73,9 +73,18 @@ fn discovery_vopr_multi_seed_epochs_overflow_reorgs_and_finality() {
 
     let deep = run_discovery_vopr(DiscoveryVoprConfig::finality_and_deep_reorgs(0x4449_5343_1000));
     assert!(deep.final_epoch_observed);
+    assert!(deep.active_epochs_count >= 2);
     assert_eq!(deep.max_reorg_depth_executed, 1_000);
     assert!(deep.reorgs_executed_count >= 7);
     assert!(deep.final_overflow_count >= 1);
+
+    let daily =
+        run_discovery_vopr(DiscoveryVoprConfig::daily_time_seal_and_finality(0x4449_5343_3456));
+    assert!(daily.final_epoch_observed);
+    assert_eq!(daily.active_epochs_count, 2);
+    assert_eq!(daily.max_reorg_depth_executed, 1_000);
+    assert!(daily.reorgs_executed_count >= 9);
+    assert!(daily.crashes_recovered_count >= 4);
 }
 
 #[tokio::test]

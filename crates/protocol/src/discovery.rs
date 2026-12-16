@@ -8,14 +8,15 @@ use sha2::{Digest, Sha256};
 
 use crate::constants::{
     CHANNEL_TAG_DOMAIN, DISCOVERY_ACTION_BYTES, DISCOVERY_COORD_BYTES, DISCOVERY_ENTRY_BYTES,
-    DISCOVERY_EPOCH_BLOCKS, DISCOVERY_HEADER_BYTES, DISCOVERY_HINT_BYTES, DISCOVERY_MAGIC,
-    DISCOVERY_PROTOCOL_ID, DISCOVERY_ROW_DOMAIN, DISCOVERY_ROW_ENTRIES_BYTES,
-    DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_ROW_PADDING_BYTES, DISCOVERY_SESSION_ID_DOMAIN,
-    DISCOVERY_TAG_BYTES, DIVERSIFIER_BYTES, FIRST_CONTACT_TAG_DOMAIN, KEM_CIPHERTEXT_BYTES,
-    KEM_SHARED_SECRET_BYTES, PK_D_BYTES, ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT,
+    DISCOVERY_HEADER_BYTES, DISCOVERY_HINT_BYTES, DISCOVERY_MAGIC, DISCOVERY_PROTOCOL_ID,
+    DISCOVERY_ROW_DOMAIN, DISCOVERY_ROW_ENTRIES_BYTES, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
+    DISCOVERY_ROW_PADDING_BYTES, DISCOVERY_SESSION_ID_DOMAIN, DISCOVERY_SPAN_BLOCKS_MAX,
+    DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET, DISCOVERY_TAG_BYTES,
+    DIVERSIFIER_BYTES, FIRST_CONTACT_TAG_DOMAIN, KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES,
+    PK_D_BYTES, ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT,
 };
 use crate::error::ProtocolError;
-use crate::math::{div_floor_u32, u32_to_usize};
+use crate::math::u32_to_usize;
 use crate::types::{KeyDigest, SessionId};
 
 /// 16-byte (`128`-bit) discovery tag carried in `ZKD1` actions and indexed into Discovery PIR rows.
@@ -189,16 +190,19 @@ pub fn channel_tag(
     DiscoveryTag::from_bytes(tag)
 }
 
-/// Computes the discovery epoch identifier for block `height`, or `None` before activation.
+/// Returns `true` iff an adaptive Discovery PIR span covering inclusive block range
+/// `[start_height, end_height]` with `entries_count` accepted entries has reached its
+/// deterministic count-or-day sealing trigger (`>= 10,000` entries OR `>= 3,456` blocks).
 #[inline]
-pub fn discovery_epoch_id(height: u32, activation_height: u32) -> Option<u32> {
-    const { assert!(DISCOVERY_EPOCH_BLOCKS > 0) };
-    if height < activation_height {
-        return None;
-    }
-    let epoch_id = div_floor_u32(height - activation_height, DISCOVERY_EPOCH_BLOCKS);
-    assert!(activation_height + epoch_id * DISCOVERY_EPOCH_BLOCKS <= height);
-    Some(epoch_id)
+pub fn is_discovery_span_sealed(start_height: u32, end_height: u32, entries_count: u32) -> bool {
+    const { assert!(DISCOVERY_SPAN_BLOCKS_MAX >= 1) };
+    const { assert!(DISCOVERY_SPAN_ENTRIES_TARGET >= 1) };
+    assert!(start_height <= end_height);
+    assert!(entries_count <= DISCOVERY_SPAN_ENTRIES_HARD_MAX);
+    let blocks_count = u64::from(end_height) - u64::from(start_height) + 1;
+    assert!(blocks_count <= u64::from(DISCOVERY_SPAN_BLOCKS_MAX));
+    entries_count >= DISCOVERY_SPAN_ENTRIES_TARGET
+        || blocks_count >= u64::from(DISCOVERY_SPAN_BLOCKS_MAX)
 }
 
 /// Maps `(genesis_hash, epoch_id, tag)` deterministically to a PIR row index in `0..4,096`.

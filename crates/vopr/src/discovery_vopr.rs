@@ -10,26 +10,31 @@ use ironwood_pki_discovery::{
     DiscoveryStateMachine, discovery_running_hash_initial, discovery_running_hash_update,
 };
 use ironwood_pki_protocol::{
-    BLOCK_OPAQUE_BYTES_MAX, DISCOVERY_ACTION_BYTES, DISCOVERY_EPOCH_BLOCKS,
-    DISCOVERY_ROW_ENTRIES_COUNT_MAX, DiscoveryActionOutcome, DiscoveryEntry, DiscoveryTag,
-    FINALITY_DEPTH_BLOCKS, ROW_BYTES, SessionId, TABLE_ROWS_COUNT, TableState, const_assert,
-    discovery_epoch_id, discovery_row_index, discovery_session_id, div_floor_u32,
-    encode_discovery_row, encode_registration_action, parse_discovery_action, u32_to_usize,
-    usize_to_u32, verify_discovery_row_zero_padding,
+    DISCOVERY_ACTION_BYTES, DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_SPAN_BLOCKS_MAX,
+    DISCOVERY_SPAN_ENTRIES_TARGET, DiscoveryActionOutcome, DiscoveryEntry, DiscoveryTag,
+    FINALITY_DEPTH_BLOCKS, ROW_BYTES, SessionId, TABLE_ROWS_COUNT, TableState,
+    ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX, const_assert, discovery_row_index,
+    discovery_session_id, div_floor_u32, encode_discovery_row, encode_registration_action,
+    is_discovery_span_sealed, parse_discovery_action, u32_to_usize, usize_to_u32,
+    verify_discovery_row_zero_padding,
 };
 use sha2::{Digest, Sha256};
 
 use crate::prng::{SimAction, SimBlock, VoprPrng, deterministic_block_hash};
 
-const_assert!(DISCOVERY_EPOCH_BLOCKS == 32);
+const_assert!(DISCOVERY_SPAN_BLOCKS_MAX == 3_456);
+const_assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 10_000);
 const_assert!(DISCOVERY_ROW_ENTRIES_COUNT_MAX == 7);
 const_assert!(FINALITY_DEPTH_BLOCKS == 1_000);
 const_assert!(ROW_BYTES == 8_192);
 
-/// Recomputed epoch state from `DiscoveryGenesisOracle`.
+/// Recomputed adaptive span state from `DiscoveryGenesisOracle`.
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct OracleDiscoveryEpoch {
     pub epoch_id: u32,
+    pub start_height: u32,
+    pub end_height: u32,
+    pub closed: bool,
     pub entries_count: u32,
     pub overflow_count: u32,
     pub rows: BTreeMap<u32, Vec<DiscoveryEntry>>,
@@ -129,8 +134,8 @@ impl DiscoveryGenesisOracle {
         assert!(self.blocks.last().expect("non-empty").height == common_ancestor_height);
     }
 
-    /// Recomputes all discovery epochs, row buckets, overflow counts, and `running_hash` from
-    /// activation genesis with zero cached state.
+    /// Recomputes all adaptive discovery spans, row buckets, overflow counts, and `running_hash`
+    /// from activation genesis with zero cached state.
     pub fn recompute(&self) -> OracleDiscoverySnapshot {
         assert!(!self.blocks.is_empty());
         let mut epochs: Vec<OracleDiscoveryEpoch> = Vec::new();
@@ -139,19 +144,25 @@ impl DiscoveryGenesisOracle {
         let mut running_hash = discovery_running_hash_initial();
 
         for block in &self.blocks {
-            let Some(epoch_id) = discovery_epoch_id(block.height, self.activation_height) else {
+            if block.height < self.activation_height {
                 continue;
-            };
-            while usize_to_u32(epochs.len()).expect("epochs len fits u32") <= epoch_id {
+            }
+            let open_new = epochs.last().is_none_or(|ep| ep.closed);
+            if open_new {
                 let next_id = usize_to_u32(epochs.len()).expect("next epoch id fits u32");
                 epochs.push(OracleDiscoveryEpoch {
                     epoch_id: next_id,
+                    start_height: block.height,
+                    end_height: block.height,
+                    closed: false,
                     entries_count: 0,
                     overflow_count: 0,
                     rows: BTreeMap::new(),
                 });
             }
-            let epoch = &mut epochs[u32_to_usize(epoch_id)];
+            let epoch = epochs.last_mut().expect("active span exists");
+            epoch.end_height = block.height;
+            let epoch_id = epoch.epoch_id;
             for action in &block.actions {
                 if let DiscoveryActionOutcome::Valid(payload) =
                     parse_discovery_action(&action.opaque_bytes)
@@ -176,6 +187,8 @@ impl DiscoveryGenesisOracle {
                     }
                 }
             }
+            epoch.closed =
+                is_discovery_span_sealed(epoch.start_height, epoch.end_height, epoch.entries_count);
         }
         let tip = self.blocks.last().expect("non-empty");
         assert!(tip.height >= self.activation_height);
@@ -196,33 +209,54 @@ pub struct DiscoveryVoprConfig {
     pub seed: u64,
     pub blocks_count: u32,
     pub activation_height: u32,
+    pub inject_burst_sealing: bool,
     pub inject_reorgs: bool,
     pub inject_crashes: bool,
 }
 
 impl DiscoveryVoprConfig {
-    /// Standard randomized Discovery VOPR config spanning multiple 32-block epochs and reorgs.
+    /// Standard randomized Discovery VOPR config with a traffic burst exercising count-triggered
+    /// adaptive span sealing (`>= 10,000` entries), reorgs across the seal boundary, and crashes.
     pub fn standard(seed: u64, blocks_count: u32) -> Self {
-        assert!(blocks_count >= 16);
-        const { assert!(DISCOVERY_EPOCH_BLOCKS == 32) };
+        assert!(blocks_count >= 40);
+        const { assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 10_000) };
         Self {
             seed,
             blocks_count,
             activation_height: 100,
+            inject_burst_sealing: true,
             inject_reorgs: true,
             inject_crashes: true,
         }
     }
 
-    /// Deep finality & reorg config (`1,200` blocks -> `epoch 0` transitions `Open -> Closed ->
-    /// Final`, exercising reorgs up to depth `1,000` plus depth `1,001` rejection).
+    /// Deep finality & reorg config (`1,160` blocks with initial burst -> count-sealed `span 0`
+    /// transitions `Open -> Closed -> Final`, exercising depth `1,000` reorgs + depth `1,001`
+    /// rejection).
     pub fn finality_and_deep_reorgs(seed: u64) -> Self {
-        const { assert!(DISCOVERY_EPOCH_BLOCKS == 32) };
+        const { assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 10_000) };
         const { assert!(FINALITY_DEPTH_BLOCKS == 1_000) };
         Self {
             seed,
             blocks_count: 1_160,
             activation_height: 100,
+            inject_burst_sealing: true,
+            inject_reorgs: true,
+            inject_crashes: true,
+        }
+    }
+
+    /// Low-traffic daily span sealing & finality config (`4,480` sparse blocks -> day-sealed
+    /// `span 0` closes at block `3,456`, rolls back across the day boundary, and transitions
+    /// `Open -> Closed -> Final` at block `4,456`).
+    pub fn daily_time_seal_and_finality(seed: u64) -> Self {
+        const { assert!(DISCOVERY_SPAN_BLOCKS_MAX == 3_456) };
+        const { assert!(FINALITY_DEPTH_BLOCKS == 1_000) };
+        Self {
+            seed,
+            blocks_count: DISCOVERY_SPAN_BLOCKS_MAX + FINALITY_DEPTH_BLOCKS + 24,
+            activation_height: 100,
+            inject_burst_sealing: false,
             inject_reorgs: true,
             inject_crashes: true,
         }
@@ -263,8 +297,8 @@ impl DiscoveryPublisherNode {
 /// Runs the single-threaded 64-bit-seed deterministic Discovery PIR-VOPR simulator.
 pub fn run_discovery_vopr(cfg: DiscoveryVoprConfig) -> DiscoveryVoprSummary {
     assert!(cfg.blocks_count >= 16);
-    let epochs_capacity = div_floor_u32(cfg.blocks_count, DISCOVERY_EPOCH_BLOCKS) + 3;
-    assert!(epochs_capacity >= 3);
+    let epochs_capacity = div_floor_u32(cfg.blocks_count, DISCOVERY_SPAN_BLOCKS_MAX) + 4;
+    assert!(epochs_capacity >= 4);
 
     let mut prng = VoprPrng::new(cfg.seed ^ 0x4449_5343_564f_5052);
     let genesis_hash = prng.next_bytes32();
@@ -313,19 +347,33 @@ impl DiscoverySimDriver {
 
         for offset in 0..self.cfg.blocks_count {
             let height = self.cfg.activation_height + offset;
-            let force_hot_overflow = offset < 6 || offset == DISCOVERY_EPOCH_BLOCKS;
+            let burst_block = self.cfg.inject_burst_sealing && offset < 33;
+            let force_hot_overflow =
+                !burst_block && (offset < 6 || offset == 35 || offset == DISCOVERY_SPAN_BLOCKS_MAX);
             let block = generate_discovery_sim_block(
                 &mut self.prng,
                 height,
                 self.fork_id,
                 self.hot_tag,
+                burst_block,
                 force_hot_overflow,
             );
+            let prev_epochs = self.pub_a.state.active_epochs_count();
             self.ingest_block_everywhere(block);
 
-            let is_boundary = (offset + 1).is_multiple_of(DISCOVERY_EPOCH_BLOCKS)
-                || offset.is_multiple_of(DISCOVERY_EPOCH_BLOCKS);
-            if is_boundary || offset.is_multiple_of(32) || offset + 1 == self.cfg.blocks_count {
+            let span_changed = self.pub_a.state.active_epochs_count() != prev_epochs;
+            let span_just_sealed = self.pub_a.state.active_epochs_count() > 0
+                && self
+                    .pub_a
+                    .state
+                    .epoch_bounds(self.pub_a.state.active_epochs_count() - 1)
+                    .expect("last span exists")
+                    .2;
+            let is_boundary = span_changed || span_just_sealed;
+            if is_boundary
+                || offset.is_multiple_of(256)
+                || offset + 1 == self.cfg.blocks_count
+            {
                 self.verify_publication(is_boundary || offset + 1 == self.cfg.blocks_count);
             }
             self.maybe_inject_reorg(height, offset);
@@ -408,6 +456,11 @@ impl DiscoverySimDriver {
         let seed = self.cfg.seed;
         assert!(desc.epoch_id == o_epoch.epoch_id);
         assert!(
+            desc.start_height == o_epoch.start_height && desc.end_height == o_epoch.end_height,
+            "seed={seed} epoch={} bounds mismatch vs oracle",
+            desc.epoch_id
+        );
+        assert!(
             desc.entries_count == o_epoch.entries_count,
             "seed={seed} epoch={} entries_count mismatch",
             desc.epoch_id
@@ -417,9 +470,10 @@ impl DiscoverySimDriver {
             "seed={seed} epoch={} overflow_count mismatch",
             desc.epoch_id
         );
-        let expected_state = DiscoveryEpochDescriptor::epoch_state(
-            self.cfg.activation_height,
-            desc.epoch_id,
+        let expected_state = DiscoveryEpochDescriptor::span_state(
+            desc.start_height,
+            desc.end_height,
+            desc.entries_count,
             map.anchor_height,
         );
         assert!(desc.state == expected_state);
@@ -445,23 +499,29 @@ impl DiscoverySimDriver {
         }
 
         if desc.state == TableState::Final {
-            match self.final_anchors.get(&desc.epoch_id) {
-                None => {
-                    self.final_anchors
-                        .insert(desc.epoch_id, (desc.rows_sha256, desc.session_id));
-                }
-                Some(&(prev_sha, prev_sid)) => {
-                    assert!(
-                        desc.rows_sha256 == prev_sha,
-                        "seed={seed} final epoch={} rows_sha256 mutated!",
-                        desc.epoch_id
-                    );
-                    assert!(
-                        desc.session_id == prev_sid,
-                        "seed={seed} final epoch={} session_id mutated!",
-                        desc.epoch_id
-                    );
-                }
+            self.record_or_verify_final_anchor(desc);
+        }
+    }
+
+    fn record_or_verify_final_anchor(&mut self, desc: &DiscoveryEpochDescriptor) {
+        let seed = self.cfg.seed;
+        assert!(desc.state == TableState::Final);
+        match self.final_anchors.get(&desc.epoch_id) {
+            None => {
+                self.final_anchors
+                    .insert(desc.epoch_id, (desc.rows_sha256, desc.session_id));
+            }
+            Some(&(prev_sha, prev_sid)) => {
+                assert!(
+                    desc.rows_sha256 == prev_sha,
+                    "seed={seed} final epoch={} rows_sha256 mutated!",
+                    desc.epoch_id
+                );
+                assert!(
+                    desc.session_id == prev_sid,
+                    "seed={seed} final epoch={} session_id mutated!",
+                    desc.epoch_id
+                );
             }
         }
     }
@@ -479,6 +539,8 @@ impl DiscoverySimDriver {
             640 => Some(500),
             1_130 => Some(999),
             1_140 => Some(1_000),
+            3_460 => Some(10),
+            4_470 => Some(1_000),
             _ => None,
         };
         if let Some(d) = depth
@@ -526,12 +588,15 @@ impl DiscoverySimDriver {
         self.fork_id += 1;
         let mut h = h_common + 1;
         while h <= tip_height {
+            let offset = h - self.cfg.activation_height;
+            let burst_block = self.cfg.inject_burst_sealing && offset < 33;
             let block = generate_discovery_sim_block(
                 &mut self.prng,
                 h,
                 self.fork_id,
                 self.hot_tag,
-                h == h_common + 1,
+                burst_block,
+                !burst_block && h == h_common + 1,
             );
             self.ingest_block_everywhere(block);
             h += 1;
@@ -551,7 +616,7 @@ impl DiscoverySimDriver {
             return;
         }
         assert!(offset < self.cfg.blocks_count);
-        if offset == 40 || offset == 200 || offset == 1_150 {
+        if offset == 40 || offset == 200 || offset == 1_150 || offset == 3_470 {
             let seed = self.cfg.seed;
             self.pub_b = DiscoveryPublisherNode::new(
                 self.genesis_hash,
@@ -659,6 +724,7 @@ fn generate_discovery_sim_block(
     height: u32,
     fork_id: u32,
     hot_tag: DiscoveryTag,
+    burst_block: bool,
     force_hot_overflow: bool,
 ) -> SimBlock {
     assert!(height >= 1);
@@ -666,16 +732,22 @@ fn generate_discovery_sim_block(
     let mut used_bytes: u32 = 0;
     let mut tx_index: u32 = 1;
 
-    let zkd_count = if force_hot_overflow {
-        3
+    let zkd_count = if burst_block {
+        320
+    } else if force_hot_overflow {
+        4
     } else {
-        prng.next_u32_range(0, 3)
+        prng.next_u32_range(0, 2)
     };
-    for _ in 0..zkd_count {
-        if used_bytes + DISCOVERY_ACTION_BYTES > BLOCK_OPAQUE_BYTES_MAX {
+    for idx in 0..zkd_count {
+        if used_bytes + DISCOVERY_ACTION_BYTES > ZIP218_BLOCK_DELIVERY_BYTES_MAX
+            || usize_to_u32(actions.len()).expect("len fits u32") >= ZIP218_BLOCK_ACTIONS_MAX
+        {
             break;
         }
-        let tag = if force_hot_overflow || prng.chance(1, 5) {
+        let use_hot = (burst_block && idx == 0)
+            || (!burst_block && (force_hot_overflow || prng.chance(1, 5)));
+        let tag = if use_hot {
             hot_tag
         } else {
             prng.next_discovery_tag()
@@ -690,14 +762,14 @@ fn generate_discovery_sim_block(
         tx_index += 1;
     }
 
-    if prng.chance(1, 3) {
+    if !burst_block && prng.chance(1, 3) {
         let extra = match prng.next_u32_below(3) {
             0 => prng.next_malformed_zkd1_action(),
             1 => encode_registration_action(&prng.next_valid_ek()).to_vec(),
             _ => prng.next_ignored_action(),
         };
         let extra_len = usize_to_u32(extra.len()).expect("len fits u32");
-        if used_bytes + extra_len <= BLOCK_OPAQUE_BYTES_MAX {
+        if used_bytes + extra_len <= ZIP218_BLOCK_DELIVERY_BYTES_MAX {
             used_bytes += extra_len;
             actions.push(SimAction {
                 tx_index,
@@ -707,7 +779,7 @@ fn generate_discovery_sim_block(
         }
     }
 
-    assert!(used_bytes <= BLOCK_OPAQUE_BYTES_MAX);
+    assert!(used_bytes <= ZIP218_BLOCK_DELIVERY_BYTES_MAX);
     SimBlock {
         height,
         block_hash: deterministic_block_hash(prng.seed(), fork_id, height),
