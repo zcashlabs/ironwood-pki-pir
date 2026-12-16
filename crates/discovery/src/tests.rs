@@ -8,8 +8,9 @@ use axum::http::{Method, Request, StatusCode};
 use ironwood_pki_protocol::{
     ACTION_OPAQUE_BYTES_MAX, DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_SPAN_BLOCKS_MAX,
     DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET, FINALITY_DEPTH_BLOCKS,
-    KEM_CIPHERTEXT_BYTES, P8_PUBLIC_SETUP_BYTES, SessionId, TABLE_BYTES, TableState, channel_tag,
-    encode_discovery_action, encode_registration_action, first_contact_tag, u32_to_usize,
+    KEM_CIPHERTEXT_BYTES, KemDerivationScope, P8_PUBLIC_SETUP_BYTES, SessionId, TABLE_BYTES,
+    TableState, channel_tag, derive_account_kem_root, encode_discovery_action,
+    encode_registration_action, first_contact_tag, sha256_bytes, u32_to_usize,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -435,6 +436,7 @@ async fn host_rejects_mismatched_session_catchup_and_final_epoch_mutation() {
         forged_map.epochs[0].overflow_count,
         forged_rows_sha,
         forged_map.epochs[0].public_sha256,
+        forged_map.epochs[0].overflow_sha256,
     );
     let dummy_table = vec![0u8; u32_to_usize(TABLE_BYTES)];
     let dummy_rt = Arc::new(engine.prepare_table(&dummy_table, &[0u8; 4_096]).unwrap());
@@ -445,6 +447,7 @@ async fn host_rejects_mismatched_session_catchup_and_final_epoch_mutation() {
             Arc::new(crate::server::PublishedEpoch {
                 descriptor: desc.clone(),
                 runtime: dummy_rt.clone(),
+                overflow_bytes: axum::body::Bytes::new(),
             })
         })
         .collect();
@@ -599,6 +602,7 @@ fn malformed_discovery_map_anchor_and_overflow_return_err_without_panicking() {
             state: TableState::Open,
             rows_sha256: [0x33; 32],
             public_sha256: [0x44; 32],
+            overflow_sha256: sha256_bytes(&[]),
             session_id: SessionId::from_bytes([0x55; 32]),
         }],
     };
@@ -639,12 +643,81 @@ fn malformed_discovery_map_anchor_and_overflow_return_err_without_panicking() {
         state: TableState::Open,
         rows_sha256: [0x33; 32],
         public_sha256: [0x44; 32],
+        overflow_sha256: sha256_bytes(&[]),
         session_id: SessionId::from_bytes([0x55; 32]),
     });
     assert!(matches!(
         unsealed_gap.validate_invariants(),
         Err(DiscoveryError::IntegrityMismatch { .. })
     ));
+}
+
+#[tokio::test]
+async fn lossless_overflow_recovery_freshness_and_deterministic_kem_restore() {
+    // 1. Deterministic diversified ML-KEM keypair derivation reproduces identical ek & tag.
+    let acct_secret = [0x91u8; 32];
+    let kem_root = derive_account_kem_root(&acct_secret, &TEST_GENESIS);
+    let w_orig = IronwoodWalletIdentity::derive_diversified(
+        &kem_root,
+        KemDerivationScope::External,
+        42,
+        [0x11; 11],
+        [0x22; 32],
+    )
+    .unwrap();
+    let w_restored = IronwoodWalletIdentity::derive_diversified(
+        &kem_root,
+        KemDerivationScope::External,
+        42,
+        [0x11; 11],
+        [0x22; 32],
+    )
+    .unwrap();
+    assert_eq!(w_orig.ek(), w_restored.ek());
+    let tag = first_contact_tag(
+        &TEST_GENESIS,
+        &w_orig.diversifier,
+        &w_orig.pk_d,
+        &w_orig.ek_digest(&TEST_GENESIS),
+    );
+
+    // 2. Flood 10 payments onto the exact same tag -> 7 in PIR row + 3 in lossless overflow.
+    let config = DiscoveryConfig::new(TEST_GENESIS, TEST_ACTIVATION, 2);
+    let mut state = DiscoveryStateMachine::new(config);
+    let mut actions = Vec::new();
+    let mut expected_secrets = Vec::new();
+    for idx in 0..10u32 {
+        let (ct, ss) = ml_kem_encapsulate(w_orig.ek()).unwrap();
+        let payload = encode_discovery_action(tag, &ct, &[idx as u8; 12]);
+        actions.push(BlockAction {
+            tx_index: 1 + idx,
+            action_index: 0,
+            opaque_bytes: payload.to_vec(),
+        });
+        expected_secrets.push(ss);
+    }
+    let anchor_hash = [0xABu8; 32];
+    state.ingest_block(TEST_ACTIVATION, anchor_hash, &actions).unwrap();
+
+    let engine = DiscoveryPirEngine::mock(TEST_GENESIS);
+    let host = Arc::new(DiscoveryPirHost::new(engine.clone()));
+    let map = host.publish_from_state(&mut state).unwrap();
+    assert_eq!(map.epochs[0].entries_count, 7);
+    assert_eq!(map.epochs[0].overflow_count, 3);
+    assert_ne!(map.epochs[0].overflow_sha256, sha256_bytes(&[]));
+
+    // 3. Trusted freshness check accepts fresh anchor and rejects stale / mismatched anchor.
+    let mut client = DiscoveryPirClient::new_router(host.clone().router(), engine);
+    assert!(client.fetch_verified_map(TEST_ACTIVATION + 2, &anchor_hash).await.is_ok());
+    assert!(client.fetch_verified_map(TEST_ACTIVATION + 7, &anchor_hash).await.is_err());
+    assert!(client.fetch_verified_map(TEST_ACTIVATION + 2, &[0xFF; 32]).await.is_err());
+
+    // 4. Restored wallet recovers ALL 10 payments (7 PIR + 3 overflow) and decapsulates all 10.
+    let recovered = client.query_tag(0, tag).await.unwrap();
+    assert_eq!(recovered.len(), 10);
+    for (entry, expected_ss) in recovered.iter().zip(expected_secrets.iter()) {
+        assert_eq!(w_restored.decapsulate(&entry.kem_ciphertext).unwrap(), *expected_ss);
+    }
 }
 
 #[test]

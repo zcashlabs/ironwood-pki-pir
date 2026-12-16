@@ -308,9 +308,27 @@ fn discovery_tags_epochs_and_row_index() {
     assert!(row_e1 < TABLE_ROWS_COUNT);
     assert_eq!(row_e0, discovery_row_index(&genesis_a, 0, tag_base));
 
-    let s0 = discovery_session_id(&genesis_a, 0, &[0x11u8; 32], &[0x22u8; 32]);
-    let s1 = discovery_session_id(&genesis_a, 1, &[0x11u8; 32], &[0x22u8; 32]);
+    let s0 = discovery_session_id(&genesis_a, 0, &[0x11u8; 32], &[0x22u8; 32], &[0x33u8; 32]);
+    let s1 = discovery_session_id(&genesis_a, 1, &[0x11u8; 32], &[0x22u8; 32], &[0x33u8; 32]);
+    let s0_diff_ovf =
+        discovery_session_id(&genesis_a, 0, &[0x11u8; 32], &[0x22u8; 32], &[0x44u8; 32]);
     assert_ne!(s0, s1);
+    assert_ne!(s0, s0_diff_ovf);
+
+    // Deterministic network-scoped ML-KEM-768 seed derivation (FIPS 203 (d, z)).
+    let acct_secret = [0x88u8; 32];
+    let root_a = derive_account_kem_root(&acct_secret, &genesis_a);
+    let root_b = derive_account_kem_root(&acct_secret, &genesis_b);
+    assert_ne!(root_a, root_b);
+    let seed_ext_0 = derive_diversified_kem_seed(&root_a, KemDerivationScope::External, 0);
+    let seed_ext_1 = derive_diversified_kem_seed(&root_a, KemDerivationScope::External, 1);
+    let seed_int_0 = derive_diversified_kem_seed(&root_a, KemDerivationScope::Internal, 0);
+    assert_eq!(
+        seed_ext_0,
+        derive_diversified_kem_seed(&root_a, KemDerivationScope::External, 0)
+    );
+    assert_ne!(seed_ext_0, seed_ext_1);
+    assert_ne!(seed_ext_0, seed_int_0);
 }
 
 #[test]
@@ -381,6 +399,14 @@ fn discovery_action_and_row_codec_positive_and_negative() {
             byte_value: 0x99
         })
     );
+
+    // Lossless overflow encode/decode positive + negative ordering/bounds checks.
+    let ovf_bytes = encode_discovery_overflow(&[entry_a.clone(), entry_b.clone()]);
+    let decoded_ovf = decode_discovery_overflow(&ovf_bytes, 2, 500, 501).expect("valid overflow");
+    assert_eq!(decoded_ovf, vec![entry_a.clone(), entry_b.clone()]);
+    assert!(decode_discovery_overflow(&ovf_bytes, 2, 501, 502).is_err());
+    let reversed = encode_discovery_overflow(&[entry_b, entry_a]);
+    assert!(decode_discovery_overflow(&reversed, 2, 500, 501).is_err());
 }
 
 #[test]

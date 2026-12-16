@@ -81,6 +81,13 @@ Companion onboarding specification
   (`req-pqek`), sweepable payment links, and non-custodial benefactor
   registration relays [^pq-onboarding].
 
+Companion payment discovery specification
+
+: The companion draft ZIP specifying private Payment Discovery PIR
+  (`/discovery/v1`, `ZKD1`), adaptive count-or-day spans, lossless per-span
+  overflow, deterministic ML-KEM-768 seed derivation, and offline seed
+  restoration [^payment-discovery].
+
 
 # Abstract
 
@@ -111,12 +118,11 @@ single-server Private Information Retrieval (PIR) lookup protocol
   block is at least 1,000 blocks below the publication anchor, matching the
   finality depth of current Zcash full nodes and permitting permanent client
   caching of public setup material for finalized tables.
-* **Companion Payment Discovery PIR (`ZKD1`, `/discovery/v1`).** To support
-  end-to-end private note discovery without trial-decapsulating every on-chain
-  output against independent per-address ML-KEM keys, this ZIP also specifies
-  an adaptive count-or-day span discovery PIR profile (sealing at 10,000
-  entries or 3,456 blocks, i.e., one day at 25-second spacing, sized for the
-  ZIP 218 block action limit [^zip-0218]).
+* **Companion Payment Discovery PIR (`ZKD1`, `/discovery/v1`).** Private
+  recipient-side ciphertext discovery, adaptive count-or-day spans, lossless
+  overflow, deterministic diversified ML-KEM-768 derivation, and offline seed
+  recovery are specified in the companion Payment Discovery PIR ZIP
+  [^payment-discovery].
 
 This ZIP does not change Zcash consensus rules, the Ironwood circuit, or note
 commitments. Receiving post-quantum private payments prior to on-chain key
@@ -541,56 +547,18 @@ and an independently trusted chain view $(h_{\text{tip}}, \underline{\mathsf{anc
 
 ## Companion Payment Discovery PIR (`ZKD1`, `/discovery/v1`)
 
-To support end-to-end private note discovery alongside `/registry/v1`, a
-companion discovery PIR profile indexes NU9 delivery entries carrying ML-KEM-768
-ciphertexts across deterministic adaptive count-or-day spans:
+Recipient-side discovery of ML-KEM-768 ciphertexts, deterministic per-address
+ML-KEM keypair derivation from seed, adaptive count-or-day spans (`10,000`
+indexed actions or `3,456` blocks), lossless per-span overflow
+(`GET /discovery/v1/overflow/{session_id}`), trusted chain freshness
+verification, action-bound hybrid KDF, and offline/archival seed restoration
+are specified normatively in the companion Payment Discovery PIR ZIP
+[^payment-discovery].
 
-* **Discovery delivery entry (`ZKD1`, `deliveryLen = 1120`):**
-  `"ZKD1"(4) || tag(16) || kem_ct(1088) || hint(12)`. Non-payment actions in
-  the same equal-length delivery bundle MUST carry genuine ML-KEM-768
-  ciphertexts encapsulated to fresh throwaway keys rather than uniform random
-  bytes [^ironwood-delivery].
-* **Tag derivation:**
-  * First-contact tag (binds off-chain receiver):
-    $$\mathsf{tag}_0 = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk_d}} \mathbin{\|} \underline{\mathsf{D}})[0..16]$$
-  * Bilateral follow-up channel tag for counter $c \ge 1$:
-    $$\mathsf{tag}_c = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ss}} \mathbin{\|} c_{\text{u64 LE}})[0..16]$$
-* **Adaptive count-or-day span sealing:** Span `0` opens at
-  `activation_height`. Blocks are never split across spans. After ingesting
-  all valid `ZKD1` actions of block $h$ into the active span `epoch_id`
-  (covering inclusive heights $[\mathsf{start\_height}, h]$), that span seals
-  (`closed = true`) if and only if either:
-  * its accepted entry count reaches `DISCOVERY_SPAN_ENTRIES_TARGET = 10000`, or
-  * its block length $h - \mathsf{start\_height} + 1$ reaches
-    `DISCOVERY_SPAN_BLOCKS_MAX = 3456` (one day at ZIP 218 25-second spacing).
-
-  When a span is sealed, the next block $h + 1$ opens span `epoch_id + 1` with
-  `start_height = h + 1`. Because each block contains at most 330 Ironwood
-  actions under ZIP 218 [^zip-0218], every span holds at most
-  `DISCOVERY_SPAN_ENTRIES_HARD_MAX = 10329` accepted entries ($9999 + 330$).
-  A sealed span enters `"final"` once
-  $\mathsf{end\_height} + 1000 \le \mathsf{anchor\_height}$. Every span's
-  inclusive `(start_height, end_height)` range is advertised contiguously in
-  `/discovery/v1/map` alongside `span_blocks_max = 3456` and
-  `span_entries_target = 10000`, allowing wallets to verify every span's state
-  and contiguity directly from the map.
-* **Span PIR table geometry:** Each 1,128-byte `DiscoveryEntry`
-  (`tag(16) || kem_ct(1088) || hint(12) || height(4) || tx_index(4) || action_index(4)`)
-  in span `epoch_id` is placed in row:
-  $$\mathsf{row\_index} = \mathsf{u32\_LE}(\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/row\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{tag})[0..4]) \bmod 4096$$
-  Each 8,192-byte row holds up to 7 contiguous entries (`7,896` bytes) followed
-  by 296 bytes of strict `0x00` padding (and all unoccupied slots `0x00`). If
-  a row already holds 7 entries, excess entries increment an explicit per-span
-  `overflow_count` reported in `/discovery/v1/map`.
-* **Entry authentication and action-bound KDF.** Recipients can authenticate
-  any PIR-retrieved delivery entry against a trusted transaction's
-  `ironwood_delivery_digest` using `deliveryLen` and the bundle's sibling
-  32-byte `entry_hash` values [^ironwood-delivery]. Hybrid note key derivation
-  MUST bind the full `vDelivery[i]` bytes together with `ephemeralKey`, `cmx`,
-  the ECDH shared secret, and the ML-KEM-768 shared secret.
-* **HTTP routes (`/discovery/v1`).** Mirrors `/registry/v1` with
-  `GET /discovery/v1/map`, `GET /discovery/v1/setup/{session_id}`, and
-  `POST /discovery/v1/query/{session_id}` (52-byte header `"ZDQ1" || session_id || nonce`).
+PKI Registry PIR hosts MAY co-locate `/discovery/v1` endpoints alongside
+`/registry/v1`, sharing the same native P8 `reinspiring` engine and static
+2-slot publication ring model while keeping `ZKR1` and `ZKD1` state machines
+strictly isolated.
 
 
 # Rationale
@@ -760,16 +728,6 @@ Proposed status.
 * **ZIP 316 Unified Address receiver typecode.** Assign a formal ZIP 316
   [^zip-0316] receiver typecode for the 79-byte short PQ receiver and define
   its interaction with legacy Ironwood receivers in the same Unified Address.
-* **Removing the cleartext `ZKD1` prefix.** Replace the 4-byte `"ZKD1"` POC
-  discriminator with a prefix-free uniform delivery layout (such as 32-byte
-  tag + 1,088-byte ML-KEM-768 ciphertext = 1,120 bytes) aligned with the wallet
-  guidance of [^ironwood-delivery].
-* **Trusted chain freshness for `/discovery/v1`.** Add the same
-  `(anchor_height, anchor_hash)` freshness verification required for
-  `/registry/v1` to `DiscoveryPirClient`.
-* **Deterministic recovery of diversified ML-KEM keypairs.** Specify seed-based
-  derivation and restoration of independent per-address ML-KEM-768 keypairs and
-  discovery channel counters.
 * **PIR profile agility.** Specify how a future PIR profile or ML-KEM-1024
   (`ZKR2`) version activates at an explicit block height without invalidating
   existing `"final"` v1 tables.
@@ -802,3 +760,5 @@ Proposed status.
 [^ironwood-delivery]: [Draft ZIP: Ironwood Opaque Delivery Field](https://github.com/valargroup/zips/blob/roman/mac/claude/ironwood-delivery-zip/zips/draft-valargroup-ironwood-delivery-field.md)
 
 [^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](draft-ford-pq-onboarding-and-benefactor-relays.md)
+
+[^payment-discovery]: [Draft ZIP: Private Payment Discovery PIR, Lossless Overflow, and Seed Recovery for Ironwood](draft-ford-ironwood-mlkem-payment-discovery-pir.md)

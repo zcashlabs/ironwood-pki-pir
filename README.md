@@ -1,13 +1,12 @@
 # Ironwood ML-KEM PKI PIR & Payment Discovery
 
-Reference implementation of **[Draft ZIP: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](docs/zips/draft-ford-ironwood-mlkem-pki-pir.md)**
-and **[Draft ZIP: Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.md)**,
-aligned with the NU9 Ironwood Opaque Delivery Field (`draft-valargroup-ironwood-delivery-field`)
-and engineered in TigerStyle.
+Reference implementation of three companion draft ZIPs aligned with the NU9 Ironwood Opaque
+Delivery Field (`draft-valargroup-ironwood-delivery-field`) and engineered in TigerStyle:
 
 ## Specifications
 
 - [Draft ZIP — On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](docs/zips/draft-ford-ironwood-mlkem-pki-pir.md) ([PDF](docs/zips/draft-ford-ironwood-mlkem-pki-pir.pdf))
+- [Draft ZIP — Private Payment Discovery PIR, Lossless Overflow, and Seed Recovery for Ironwood](docs/zips/draft-ford-ironwood-mlkem-payment-discovery-pir.md) ([PDF](docs/zips/draft-ford-ironwood-mlkem-payment-discovery-pir.pdf))
 - [Draft ZIP — Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.md) ([PDF](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.pdf))
 
 ## Workspace Layout
@@ -25,8 +24,9 @@ and engineered in TigerStyle.
 - `crates/relay` (`ironwood-pki-relay`): ZIP 321 `req-pqek` URI codec and bounded non-custodial
   benefactor registration relay planning `1..=8` sorted `ZKR1` NU9 Ironwood actions.
 - `crates/discovery` (`ironwood-pki-discovery`): Adaptive count-or-day span `ZKD1` Payment Discovery
-  PIR state machine (`10,000` entries or `3,456` blocks = 1 day), query host, wallet client,
-  regtest ingestion adapter, and end-to-end ML-KEM-768 wallet POC.
+  PIR state machine (`10,000` actions or `3,456` blocks = 1 day), lossless per-span overflow
+  (`/discovery/v1/overflow/{session_id}`), deterministic ML-KEM-768 seed derivation, trusted map
+  freshness, query host, wallet client, regtest ingestion adapter, and end-to-end ML-KEM-768 POC.
 - `crates/vopr` (`ironwood-pki-vopr`): Single-threaded, 64-bit-seed deterministic PIR-VOPR
   simulator and genesis-replay reference oracles for PKI and Discovery PIR.
 

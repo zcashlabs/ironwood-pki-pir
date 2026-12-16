@@ -7,9 +7,9 @@ use ironwood_pki_protocol::{
     DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX, DiscoveryActionOutcome,
     DiscoveryEntry, FINALITY_DEPTH_BLOCKS, REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES, TABLE_BYTES,
     TABLE_ROWS_COUNT, TableState, ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX,
-    const_assert, decode_discovery_row, discovery_row_index, encode_discovery_row,
-    is_discovery_span_sealed, parse_discovery_action, sha256_bytes, u32_to_usize, usize_to_u32,
-    verify_discovery_table_zero_padding,
+    const_assert, decode_discovery_row, discovery_row_index, encode_discovery_overflow,
+    encode_discovery_row, is_discovery_span_sealed, parse_discovery_action, sha256_bytes,
+    u32_to_usize, usize_to_u32, verify_discovery_table_zero_padding,
 };
 use sha2::{Digest, Sha256};
 
@@ -113,6 +113,13 @@ struct IndexedEntry {
     slot_index: u32,
 }
 
+/// Internal log record for a lossless overflow entry retained outside the 7-slot PIR row.
+#[derive(Clone, Eq, PartialEq, Debug)]
+struct IndexedOverflow {
+    entry: DiscoveryEntry,
+    epoch_id: u32,
+}
+
 /// Pre-allocated per-span bucket index (`4,096` rows x `7` slots each).
 struct EpochIndex {
     start_height: u32,
@@ -189,10 +196,11 @@ pub struct BuiltEpochTable {
     pub row_counts: [u8; TABLE_ROWS_COUNT as usize],
 }
 
-/// Single mutable owner of NU9 Payment Discovery state across epochs and reorgs.
+/// Single mutable owner of NU9 Payment Discovery state across spans, lossless overflow, and reorgs.
 pub struct DiscoveryStateMachine {
     config: DiscoveryConfig,
     entries: Vec<IndexedEntry>,
+    overflow_entries: Vec<IndexedOverflow>,
     ring: Box<[DiscoveryBlockState; BLOCK_STATE_RING_SLOTS_COUNT as usize]>,
     epochs: Vec<EpochIndex>,
     active_epochs_count: u32,
@@ -211,6 +219,7 @@ impl DiscoveryStateMachine {
         assert!(config.entries_capacity_max >= 1);
 
         let entries = Vec::with_capacity(u32_to_usize(config.entries_capacity_max));
+        let overflow_entries = Vec::new();
         let ring: Box<[DiscoveryBlockState; BLOCK_STATE_RING_SLOTS_COUNT as usize]> =
             vec![DiscoveryBlockState::EMPTY; u32_to_usize(BLOCK_STATE_RING_SLOTS_COUNT)]
                 .into_boxed_slice()
@@ -226,6 +235,7 @@ impl DiscoveryStateMachine {
         Self {
             config,
             entries,
+            overflow_entries,
             ring,
             epochs,
             active_epochs_count: 0,
@@ -357,13 +367,10 @@ impl DiscoveryStateMachine {
         }
         let epoch = &self.epochs[u32_to_usize(epoch_id)];
         assert!(epoch.start_height <= epoch.end_height);
+        let total_indexed = epoch.entries_count + epoch.overflow_count;
         assert!(
             epoch.closed
-                == is_discovery_span_sealed(
-                    epoch.start_height,
-                    epoch.end_height,
-                    epoch.entries_count,
-                )
+                == is_discovery_span_sealed(epoch.start_height, epoch.end_height, total_indexed)
         );
         Ok((epoch.start_height, epoch.end_height, epoch.closed))
     }
@@ -383,6 +390,7 @@ impl DiscoveryStateMachine {
             epoch.start_height,
             epoch.end_height,
             epoch.entries_count,
+            epoch.overflow_count,
             anchor_height,
         ))
     }
@@ -463,8 +471,9 @@ impl DiscoveryStateMachine {
             malformed_actions_count = counts.2;
 
             let epoch = &mut self.epochs[u32_to_usize(epoch_id)];
+            let total_indexed = epoch.entries_count + epoch.overflow_count;
             let sealed =
-                is_discovery_span_sealed(epoch.start_height, epoch.end_height, epoch.entries_count);
+                is_discovery_span_sealed(epoch.start_height, epoch.end_height, total_indexed);
             epoch.closed = sealed;
             epoch_closed_after_block = sealed;
         }
@@ -647,9 +656,13 @@ impl DiscoveryStateMachine {
         assert!(row_count <= DISCOVERY_ROW_ENTRIES_COUNT_MAX);
 
         if row_count == DISCOVERY_ROW_ENTRIES_COUNT_MAX {
+            self.running_hash = discovery_running_hash_update(&self.running_hash, &entry);
+            self.overflow_entries.push(IndexedOverflow { entry, epoch_id });
             let epoch = &mut self.epochs[u32_to_usize(epoch_id)];
             epoch.overflow_count = epoch.overflow_count.saturating_add(1);
+            epoch.dirty = true;
             self.total_overflow_count = self.total_overflow_count.saturating_add(1);
+            assert!(self.overflow_entries.len() as u64 == self.total_overflow_count);
             return Ok(false);
         }
 
@@ -719,9 +732,11 @@ impl DiscoveryStateMachine {
         }
 
         self.verify_reorg_finality(common_ancestor_height, tip_height)?;
-        let truncated_overflow = self.rollback_ring_slots(common_ancestor_height, tip_height)?;
+        let _ring_overflow = self.rollback_ring_slots(common_ancestor_height, tip_height)?;
         let truncated_entries =
             self.rollback_entries_tail(tip_height, ancestor_slot.total_entries_count)?;
+        let truncated_overflow =
+            self.rollback_overflow_tail(tip_height, ancestor_slot.total_overflow_count)?;
         self.rollback_span_metadata(common_ancestor_height, &ancestor_slot);
 
         self.running_hash = ancestor_slot.running_hash;
@@ -732,6 +747,7 @@ impl DiscoveryStateMachine {
 
         assert!(self.total_entries_count() == ancestor_slot.total_entries_count);
         assert!(self.total_overflow_count == ancestor_slot.total_overflow_count);
+        assert!(self.overflow_entries.len() as u64 == self.total_overflow_count);
         Ok(ReorgOutcome {
             common_ancestor_height,
             truncated_blocks_count: depth,
@@ -770,13 +786,10 @@ impl DiscoveryStateMachine {
                 epoch.dirty = true;
             }
             assert!(epoch.start_height <= epoch.end_height);
+            let total_indexed = epoch.entries_count + epoch.overflow_count;
             assert!(
                 epoch.closed
-                    == is_discovery_span_sealed(
-                        epoch.start_height,
-                        epoch.end_height,
-                        epoch.entries_count,
-                    )
+                    == is_discovery_span_sealed(epoch.start_height, epoch.end_height, total_indexed)
             );
         }
         self.active_epochs_count = new_active_epochs;
@@ -805,15 +818,14 @@ impl DiscoveryStateMachine {
         Ok(())
     }
 
-    /// Invalidates ring slots strictly above `common_ancestor_height` and restores per-epoch
-    /// overflow counters.
+    /// Invalidates ring slots strictly above `common_ancestor_height`.
     fn rollback_ring_slots(
         &mut self,
         common_ancestor_height: u32,
         tip_height: u32,
     ) -> Result<u64, DiscoveryError> {
         assert!(common_ancestor_height < tip_height);
-        let mut overflow_removed: u64 = 0;
+        let mut overflow_seen: u64 = 0;
 
         for height in ((common_ancestor_height + 1)..=tip_height).rev() {
             let slot_idx = u32_to_usize(height % BLOCK_STATE_RING_SLOTS_COUNT);
@@ -825,16 +837,42 @@ impl DiscoveryStateMachine {
                 if state.is_final() {
                     return Err(DiscoveryError::FinalEpochMutation { epoch_id });
                 }
-                if slot.block_overflow_count > 0 {
-                    let epoch = &mut self.epochs[u32_to_usize(epoch_id)];
-                    assert!(epoch.overflow_count >= slot.block_overflow_count);
-                    epoch.overflow_count -= slot.block_overflow_count;
-                    overflow_removed += u64::from(slot.block_overflow_count);
-                }
+                overflow_seen += u64::from(slot.block_overflow_count);
             }
             self.ring[slot_idx] = DiscoveryBlockState::EMPTY;
         }
-        Ok(overflow_removed)
+        Ok(overflow_seen)
+    }
+
+    /// Pops lossless overflow entries above `target_overflow_count` in reverse canonical order.
+    fn rollback_overflow_tail(
+        &mut self,
+        tip_height: u32,
+        target_overflow_count: u64,
+    ) -> Result<u64, DiscoveryError> {
+        let current = self.overflow_entries.len() as u64;
+        assert!(target_overflow_count <= current);
+        let truncated = current - target_overflow_count;
+
+        for _ in 0..truncated {
+            let popped = self
+                .overflow_entries
+                .pop()
+                .expect("overflow_entries length matches target delta");
+            let epoch = &mut self.epochs[u32_to_usize(popped.epoch_id)];
+            let finality_boundary =
+                u64::from(epoch.end_height) + u64::from(FINALITY_DEPTH_BLOCKS);
+            if epoch.closed && finality_boundary <= u64::from(tip_height) {
+                return Err(DiscoveryError::FinalEpochMutation {
+                    epoch_id: popped.epoch_id,
+                });
+            }
+            assert!(epoch.overflow_count >= 1);
+            epoch.overflow_count -= 1;
+            epoch.dirty = true;
+        }
+        assert!(self.overflow_entries.len() as u64 == target_overflow_count);
+        Ok(truncated)
     }
 
     /// Pops indexed entries above `target_entries_count` in reverse canonical order.
@@ -914,6 +952,7 @@ impl DiscoveryStateMachine {
             epoch.start_height,
             epoch.end_height,
             epoch.entries_count,
+            epoch.overflow_count,
             anchor_height,
         );
         assert!(rows_sha256 == sha256_bytes(table_out));
@@ -927,6 +966,32 @@ impl DiscoveryStateMachine {
             rows_sha256,
             row_counts: *epoch.row_counts,
         })
+    }
+
+    /// Serializes `epoch_id`'s lossless public overflow entries in canonical chain order and
+    /// returns `(overflow_bytes, overflow_sha256)`.
+    pub fn build_epoch_overflow(
+        &self,
+        epoch_id: u32,
+    ) -> Result<(Vec<u8>, [u8; 32]), DiscoveryError> {
+        if epoch_id >= self.active_epochs_count {
+            return Err(DiscoveryError::EpochNotFound { epoch_id });
+        }
+        let expected_count = self.epochs[u32_to_usize(epoch_id)].overflow_count;
+        if expected_count == 0 {
+            return Ok((Vec::new(), sha256_bytes(&[])));
+        }
+        let mut span_overflow = Vec::with_capacity(u32_to_usize(expected_count));
+        for item in &self.overflow_entries {
+            if item.epoch_id == epoch_id {
+                span_overflow.push(item.entry.clone());
+            }
+        }
+        assert!(span_overflow.len() == u32_to_usize(expected_count));
+        let encoded = encode_discovery_overflow(&span_overflow);
+        let digest = sha256_bytes(&encoded);
+        assert!(encoded.len() == u32_to_usize(expected_count * DISCOVERY_ENTRY_BYTES));
+        Ok((encoded, digest))
     }
 
     /// Pulls up to `max_blocks` (capped at `REPLAY_BLOCKS_PER_TICK_MAX`) blocks from `source`.

@@ -3,17 +3,19 @@
 
 use std::fmt;
 
+use blake2b_simd::Params as Blake2bParams;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use sha2::{Digest, Sha256};
 
 use crate::constants::{
     CHANNEL_TAG_DOMAIN, DISCOVERY_ACTION_BYTES, DISCOVERY_COORD_BYTES, DISCOVERY_ENTRY_BYTES,
-    DISCOVERY_HEADER_BYTES, DISCOVERY_HINT_BYTES, DISCOVERY_MAGIC, DISCOVERY_PROTOCOL_ID,
-    DISCOVERY_ROW_DOMAIN, DISCOVERY_ROW_ENTRIES_BYTES, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
-    DISCOVERY_ROW_PADDING_BYTES, DISCOVERY_SESSION_ID_DOMAIN, DISCOVERY_SPAN_BLOCKS_MAX,
-    DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET, DISCOVERY_TAG_BYTES,
-    DIVERSIFIER_BYTES, FIRST_CONTACT_TAG_DOMAIN, KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES,
-    PK_D_BYTES, ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT,
+    DISCOVERY_HEADER_BYTES, DISCOVERY_HINT_BYTES, DISCOVERY_MAGIC, DISCOVERY_OVERFLOW_BYTES_MAX,
+    DISCOVERY_PROTOCOL_ID, DISCOVERY_ROW_DOMAIN, DISCOVERY_ROW_ENTRIES_BYTES,
+    DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_ROW_PADDING_BYTES, DISCOVERY_SESSION_ID_DOMAIN,
+    DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET,
+    DISCOVERY_TAG_BYTES, DIVERSIFIER_BYTES, FIRST_CONTACT_TAG_DOMAIN, KEM_CIPHERTEXT_BYTES,
+    KEM_KEY_DERIVATION_PERSONALIZATION, KEM_ROOT_DERIVATION_PERSONALIZATION,
+    KEM_SHARED_SECRET_BYTES, PK_D_BYTES, ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT,
 };
 use crate::error::ProtocolError;
 use crate::math::u32_to_usize;
@@ -190,18 +192,82 @@ pub fn channel_tag(
     DiscoveryTag::from_bytes(tag)
 }
 
+/// ZIP 32 / ZIP 333 address scope for deterministic per-address ML-KEM-768 keypair derivation.
+#[repr(u8)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum KemDerivationScope {
+    /// External receiving addresses shared with counterparties.
+    External = 0,
+    /// Internal change / wallet-private addresses.
+    Internal = 1,
+}
+
+/// Derives a network-scoped 32-byte account ML-KEM root key from an account's 32-byte Ironwood
+/// root secret and `genesis_hash`, ensuring mainnet and testnet never share ML-KEM keypairs.
+pub fn derive_account_kem_root(
+    account_secret: &[u8; 32],
+    genesis_hash: &[u8; 32],
+) -> [u8; 32] {
+    const { assert!(KEM_ROOT_DERIVATION_PERSONALIZATION.len() == 16) };
+    assert!(account_secret.len() == 32);
+    let mut state = Blake2bParams::new()
+        .hash_length(32)
+        .personal(&KEM_ROOT_DERIVATION_PERSONALIZATION)
+        .to_state();
+    state.update(account_secret);
+    state.update(genesis_hash);
+    let out: [u8; 32] = state
+        .finalize()
+        .as_bytes()
+        .try_into()
+        .expect("BLAKE2b-256 equals 32 bytes");
+    assert!(out.len() == 32);
+    out
+}
+
+/// Deterministically derives the 64-byte FIPS 203 `(d || z)` ML-KEM-768 seed for
+/// `(account_kem_root, scope, diversifier_index)` so 24-word seed restoration regenerates
+/// every diversified ML-KEM keypair and `first_contact_tag` identically.
+pub fn derive_diversified_kem_seed(
+    account_kem_root: &[u8; 32],
+    scope: KemDerivationScope,
+    diversifier_index: u32,
+) -> [u8; 64] {
+    const { assert!(KEM_KEY_DERIVATION_PERSONALIZATION.len() == 16) };
+    assert!(account_kem_root.len() == 32);
+    let mut state = Blake2bParams::new()
+        .hash_length(64)
+        .personal(&KEM_KEY_DERIVATION_PERSONALIZATION)
+        .to_state();
+    state.update(account_kem_root);
+    state.update(&[scope as u8]);
+    state.update(&diversifier_index.to_le_bytes());
+    let out: [u8; 64] = state
+        .finalize()
+        .as_bytes()
+        .try_into()
+        .expect("BLAKE2b-512 equals 64 bytes");
+    assert!(out.len() == 64);
+    out
+}
+
 /// Returns `true` iff an adaptive Discovery PIR span covering inclusive block range
-/// `[start_height, end_height]` with `entries_count` accepted entries has reached its
-/// deterministic count-or-day sealing trigger (`>= 10,000` entries OR `>= 3,456` blocks).
+/// `[start_height, end_height]` with `total_indexed_count` (`entries_count + overflow_count`)
+/// valid `ZKD1` actions has reached its deterministic count-or-day sealing trigger
+/// (`>= 10,000` actions OR `>= 3,456` blocks).
 #[inline]
-pub fn is_discovery_span_sealed(start_height: u32, end_height: u32, entries_count: u32) -> bool {
+pub fn is_discovery_span_sealed(
+    start_height: u32,
+    end_height: u32,
+    total_indexed_count: u32,
+) -> bool {
     const { assert!(DISCOVERY_SPAN_BLOCKS_MAX >= 1) };
     const { assert!(DISCOVERY_SPAN_ENTRIES_TARGET >= 1) };
     assert!(start_height <= end_height);
-    assert!(entries_count <= DISCOVERY_SPAN_ENTRIES_HARD_MAX);
+    assert!(total_indexed_count <= DISCOVERY_SPAN_ENTRIES_HARD_MAX);
     let blocks_count = u64::from(end_height) - u64::from(start_height) + 1;
     assert!(blocks_count <= u64::from(DISCOVERY_SPAN_BLOCKS_MAX));
-    entries_count >= DISCOVERY_SPAN_ENTRIES_TARGET
+    total_indexed_count >= DISCOVERY_SPAN_ENTRIES_TARGET
         || blocks_count >= u64::from(DISCOVERY_SPAN_BLOCKS_MAX)
 }
 
@@ -223,12 +289,15 @@ pub fn discovery_row_index(genesis_hash: &[u8; 32], epoch_id: u32, tag: Discover
     row_index
 }
 
-/// Computes the canonical content-addressed `SessionId` for a Discovery PIR epoch table.
+/// Computes the canonical content-addressed `SessionId` for a Discovery PIR span, binding
+/// its PIR table bytes (`rows_sha256`), public setup (`public_sha256`), and lossless public
+/// overflow list (`overflow_sha256`).
 pub fn discovery_session_id(
     genesis_hash: &[u8; 32],
     epoch_id: u32,
     rows_sha256: &[u8; 32],
     public_sha256: &[u8; 32],
+    overflow_sha256: &[u8; 32],
 ) -> SessionId {
     assert!(DISCOVERY_SESSION_ID_DOMAIN.ends_with(b"\0"));
     assert!(!DISCOVERY_PROTOCOL_ID.is_empty());
@@ -241,6 +310,7 @@ pub fn discovery_session_id(
     hasher.update(epoch_id.to_le_bytes());
     hasher.update(rows_sha256);
     hasher.update(public_sha256);
+    hasher.update(overflow_sha256);
     let digest: [u8; 32] = hasher.finalize().into();
     SessionId::from_bytes(digest)
 }
@@ -654,4 +724,72 @@ pub fn decode_discovery_row(
         occupied_slots_count,
         entries,
     })
+}
+
+/// Encodes a span's lossless overflow entries into canonical concatenated `1,128`-byte records.
+pub fn encode_discovery_overflow(entries: &[DiscoveryEntry]) -> Vec<u8> {
+    let max_entries = u32_to_usize(DISCOVERY_SPAN_ENTRIES_HARD_MAX);
+    assert!(entries.len() <= max_entries);
+    let entry_len = u32_to_usize(DISCOVERY_ENTRY_BYTES);
+    let mut out = vec![0u8; entries.len() * entry_len];
+    for (idx, entry) in entries.iter().enumerate() {
+        assert!(!entry.is_all_zero());
+        let start = idx * entry_len;
+        let slot: &mut [u8; DISCOVERY_ENTRY_BYTES as usize] = (&mut out[start..(start + entry_len)])
+            .try_into()
+            .expect("overflow slot equals DISCOVERY_ENTRY_BYTES");
+        entry.encode_into(slot);
+    }
+    assert!(out.len() <= u32_to_usize(DISCOVERY_OVERFLOW_BYTES_MAX));
+    out
+}
+
+/// Decodes and validates a span's lossless public overflow payload (`expected_count * 1,128` B),
+/// verifying exact length, non-zero entries, inclusive `[start_height, end_height]` bounds, and
+/// strict canonical chain order `(height, tx_index, action_index)`.
+pub fn decode_discovery_overflow(
+    bytes: &[u8],
+    expected_count: u32,
+    start_height: u32,
+    end_height: u32,
+) -> Result<Vec<DiscoveryEntry>, ProtocolError> {
+    if expected_count > DISCOVERY_SPAN_ENTRIES_HARD_MAX {
+        return Err(ProtocolError::InvalidLength {
+            context: "Discovery overflow count",
+            expected_bytes: DISCOVERY_OVERFLOW_BYTES_MAX,
+            actual_bytes: u64::from(expected_count) * u64::from(DISCOVERY_ENTRY_BYTES),
+        });
+    }
+    let expected_bytes = expected_count * DISCOVERY_ENTRY_BYTES;
+    if bytes.len() != u32_to_usize(expected_bytes) {
+        return Err(ProtocolError::InvalidLength {
+            context: "Discovery overflow payload",
+            expected_bytes,
+            actual_bytes: bytes.len() as u64,
+        });
+    }
+    let entry_len = u32_to_usize(DISCOVERY_ENTRY_BYTES);
+    let mut out = Vec::with_capacity(u32_to_usize(expected_count));
+    let mut prev_coord: Option<(u32, u32, u32)> = None;
+    for idx in 0..u32_to_usize(expected_count) {
+        let start = idx * entry_len;
+        let slot: &[u8; DISCOVERY_ENTRY_BYTES as usize] = bytes[start..(start + entry_len)]
+            .try_into()
+            .expect("overflow slice equals DISCOVERY_ENTRY_BYTES");
+        let entry = DiscoveryEntry::decode(slot);
+        let coord = (entry.height, entry.tx_index, entry.action_index);
+        if entry.is_all_zero()
+            || entry.height < start_height
+            || entry.height > end_height
+            || prev_coord.is_some_and(|prev| coord <= prev)
+        {
+            return Err(ProtocolError::InvalidDeliveryBundle {
+                reason: "invalid or non-canonical discovery overflow entry",
+            });
+        }
+        prev_coord = Some(coord);
+        out.push(entry);
+    }
+    assert!(out.len() == u32_to_usize(expected_count));
+    Ok(out)
 }

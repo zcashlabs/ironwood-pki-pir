@@ -36,12 +36,13 @@ pub use constants::{
     DATA_TABLE_ENTRIES_COUNT_MAX, DEDUP_PROBE_STEPS_MAX, DELIVERY_DIGEST_PERSONALIZATION,
     DELIVERY_ENTRY_HASH_PERSONALIZATION,
     DIGEST_BYTES, DISCOVERY_ACTION_BYTES, DISCOVERY_COORD_BYTES, DISCOVERY_ENTRY_BYTES,
-    DISCOVERY_HEADER_BYTES, DISCOVERY_HINT_BYTES, DISCOVERY_MAGIC, DISCOVERY_PROTOCOL_ID,
-    DISCOVERY_ROW_DOMAIN, DISCOVERY_ROW_ENTRIES_BYTES, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
-    DISCOVERY_ROW_PADDING_BYTES, DISCOVERY_SESSION_ID_DOMAIN, DISCOVERY_SPAN_BLOCKS_MAX,
-    DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET, DISCOVERY_TAG_BYTES,
-    DIVERSIFIER_BYTES, FINALITY_DEPTH_BLOCKS, FIRST_CONTACT_TAG_DOMAIN,
+    DISCOVERY_HEADER_BYTES, DISCOVERY_HINT_BYTES, DISCOVERY_MAGIC, DISCOVERY_OVERFLOW_BYTES_MAX,
+    DISCOVERY_PROTOCOL_ID, DISCOVERY_ROW_DOMAIN, DISCOVERY_ROW_ENTRIES_BYTES,
+    DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_ROW_PADDING_BYTES, DISCOVERY_SESSION_ID_DOMAIN,
+    DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET,
+    DISCOVERY_TAG_BYTES, DIVERSIFIER_BYTES, FINALITY_DEPTH_BLOCKS, FIRST_CONTACT_TAG_DOMAIN,
     IRONWOOD_BUNDLE_TYPE, IRONWOOD_DELIVERY_VARIANT_REGTEST, KEM_CIPHERTEXT_BYTES,
+    KEM_KEY_DERIVATION_PERSONALIZATION, KEM_ROOT_DERIVATION_PERSONALIZATION,
     KEM_SHARED_SECRET_BYTES, KEY_BYTES, KEY_DIGEST_DOMAIN, MAX_DELIVERY_LEN,
     ML_KEM_768_COEFFS_COUNT, ML_KEM_768_POLY_BYTES, ML_KEM_768_POLYS_COUNT,
     ML_KEM_768_SEED_BYTES, ML_KEM_1024_KEY_BYTES, ML_KEM_MODULUS_Q, ML_KEM_POLY_COEFFS_COUNT,
@@ -60,10 +61,11 @@ pub use delivery::{
 };
 pub use discovery::{
     DecodedDiscoveryRow, DiscoveryActionOutcome, DiscoveryEntry, DiscoveryPayloadRef, DiscoveryTag,
-    channel_tag, decode_discovery_row, discovery_row_index, discovery_session_id,
-    encode_discovery_action, encode_discovery_action_into, encode_discovery_row, first_contact_tag,
-    is_discovery_span_sealed, parse_discovery_action, verify_discovery_row_zero_padding,
-    verify_discovery_table_zero_padding,
+    KemDerivationScope, channel_tag, decode_discovery_overflow, decode_discovery_row,
+    derive_account_kem_root, derive_diversified_kem_seed, discovery_row_index,
+    discovery_session_id, encode_discovery_action, encode_discovery_action_into,
+    encode_discovery_overflow, encode_discovery_row, first_contact_tag, is_discovery_span_sealed,
+    parse_discovery_action, verify_discovery_row_zero_padding, verify_discovery_table_zero_padding,
 };
 pub use error::ProtocolError;
 pub use map::{

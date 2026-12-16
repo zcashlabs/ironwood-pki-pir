@@ -108,13 +108,22 @@ pub const DISCOVERY_SPAN_ENTRIES_TARGET: u32 = 10_000;
 /// Maximum consecutive blocks indexed into one adaptive Discovery PIR span (`1 day` at 25 s
 /// blocks under ZIP 218: `86,400 / 25 = 3,456`), bounding stale-span wait time during low traffic.
 pub const DISCOVERY_SPAN_BLOCKS_MAX: u32 = 3_456;
-/// Hard upper bound on accepted `ZKD1` entries in one adaptive Discovery PIR span.
+/// Hard upper bound on total valid `ZKD1` entries (accepted + overflow) in one adaptive span.
 ///
-/// Because spans seal at block boundaries after ingesting a block that pushes `entries_count` to
-/// `>= DISCOVERY_SPAN_ENTRIES_TARGET`, a span can hold at most `(10,000 - 1) + 330 = 10,329`
-/// accepted entries under ZIP 218 (`2.52` avg entries/row vs `7` slots/row).
+/// Because spans seal at block boundaries after ingesting a block that pushes
+/// `entries_count + overflow_count >= DISCOVERY_SPAN_ENTRIES_TARGET`, a span can index at most
+/// `(10,000 - 1) + 330 = 10,329` valid `ZKD1` actions under ZIP 218 (`2.52` avg entries/row vs
+/// `7` slots/row). Counting overflow toward the seal target bounds per-span overflow lists even
+/// under single-tag flood spam.
 pub const DISCOVERY_SPAN_ENTRIES_HARD_MAX: u32 =
     DISCOVERY_SPAN_ENTRIES_TARGET + ZIP218_BLOCK_ACTIONS_MAX - 1;
+/// Hard byte cap on one span's serialized public overflow list (`10,329 * 1,128 = 11,651,112 B`).
+pub const DISCOVERY_OVERFLOW_BYTES_MAX: u32 =
+    DISCOVERY_SPAN_ENTRIES_HARD_MAX * DISCOVERY_ENTRY_BYTES;
+/// BLAKE2b-256 16-byte personalization for deriving an account's network-scoped ML-KEM root key.
+pub const KEM_ROOT_DERIVATION_PERSONALIZATION: [u8; 16] = *b"Zcash_Irn_KEMRot";
+/// BLAKE2b-512 16-byte personalization for deriving 64-byte FIPS 203 `(d, z)` per-address seeds.
+pub const KEM_KEY_DERIVATION_PERSONALIZATION: [u8; 16] = *b"Zcash_Irn_KEMKey";
 
 // --- Fixed PKI PIR table geometry (native P8 reinspiring profile: 32 MiB raw) ---
 
@@ -232,6 +241,7 @@ const_assert!(DISCOVERY_ROW_PADDING_BYTES == 296);
 const_assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 10_000);
 const_assert!(DISCOVERY_SPAN_BLOCKS_MAX == 3_456);
 const_assert!(DISCOVERY_SPAN_ENTRIES_HARD_MAX == 10_329);
+const_assert!(DISCOVERY_OVERFLOW_BYTES_MAX == 11_651_112);
 const_assert!(
     DISCOVERY_SPAN_ENTRIES_HARD_MAX <= TABLE_ROWS_COUNT * DISCOVERY_ROW_ENTRIES_COUNT_MAX
 );

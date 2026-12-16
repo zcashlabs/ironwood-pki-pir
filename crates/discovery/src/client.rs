@@ -8,13 +8,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ironwood_pki_protocol::{
-    DiscoveryEntry, DiscoveryTag, P8_PUBLIC_SETUP_BYTES, P8_QUERY_REPLY_BYTES, SessionId,
+    DISCOVERY_ENTRY_BYTES, DISCOVERY_OVERFLOW_BYTES_MAX, DiscoveryEntry, DiscoveryTag,
+    P8_PUBLIC_SETUP_BYTES, P8_QUERY_REPLY_BYTES, SessionId, decode_discovery_overflow,
     decode_discovery_row, discovery_row_index, hex32, sha256_bytes, u32_to_usize,
 };
 use tower::ServiceExt as _;
 
 use crate::error::DiscoveryError;
-use crate::map::DiscoveryMapDocument;
+use crate::map::{DiscoveryEpochDescriptor, DiscoveryMapDocument};
 use crate::pir::{
     DISCOVERY_QUERY_NONCE_BYTES, DiscoveryPirEngine, DiscoveryQueryHeader, encode_query_frame,
     parse_reply_frame,
@@ -73,7 +74,7 @@ async fn read_bounded_reqwest_body(
     max_bytes: usize,
 ) -> Result<Vec<u8>, DiscoveryError> {
     assert!(max_bytes > 0);
-    assert!(max_bytes <= u32_to_usize(CLIENT_MAP_BODY_BYTES_MAX));
+    assert!(max_bytes <= u32_to_usize(DISCOVERY_OVERFLOW_BYTES_MAX));
     if let Some(declared) = resp.content_length()
         && declared > max_bytes as u64
     {
@@ -191,11 +192,12 @@ async fn send_router(
     })
 }
 
-/// Private Payment Discovery PIR client.
+/// Private Payment Discovery PIR client with lossless overflow recovery.
 pub struct DiscoveryPirClient {
     transport: ClientTransport,
     engine: DiscoveryPirEngine,
     setup_cache: HashMap<SessionId, Vec<u8>>,
+    overflow_cache: HashMap<SessionId, Vec<DiscoveryEntry>>,
 }
 
 impl DiscoveryPirClient {
@@ -219,6 +221,7 @@ impl DiscoveryPirClient {
             transport: ClientTransport::Http { base_url, client },
             engine,
             setup_cache: HashMap::new(),
+            overflow_cache: HashMap::new(),
         })
     }
 
@@ -230,7 +233,23 @@ impl DiscoveryPirClient {
             transport: ClientTransport::Router(router),
             engine,
             setup_cache: HashMap::new(),
+            overflow_cache: HashMap::new(),
         }
+    }
+
+    /// Fetches `/discovery/v1/map` and validates freshness against an independently trusted chain
+    /// view `(trusted_tip_height, trusted_anchor_hash)`.
+    pub async fn fetch_verified_map(
+        &self,
+        trusted_tip_height: u32,
+        trusted_anchor_hash: &[u8; 32],
+    ) -> Result<DiscoveryMapDocument, DiscoveryError> {
+        let doc = self.fetch_map().await?;
+        let genesis = self.engine.genesis_hash();
+        doc.validate_freshness(trusted_tip_height, &genesis, trusted_anchor_hash)?;
+        assert!(doc.anchor_hash == *trusted_anchor_hash);
+        assert!(doc.anchor_height <= trusted_tip_height);
+        Ok(doc)
     }
 
     /// Fetches and validates `/discovery/v1/map`, verifying `X-Map-Sha256` and `genesis_hash`.
@@ -341,8 +360,67 @@ impl DiscoveryPirClient {
         Ok(resp.body)
     }
 
+    /// Fetches and verifies a span's lossless public overflow list when `overflow_count > 0`,
+    /// using the bounded in-memory cache keyed by `session_id`.
+    pub async fn fetch_overflow(
+        &mut self,
+        desc: &DiscoveryEpochDescriptor,
+    ) -> Result<Vec<DiscoveryEntry>, DiscoveryError> {
+        if desc.overflow_count == 0 {
+            if desc.overflow_sha256 != sha256_bytes(&[]) {
+                return Err(DiscoveryError::IntegrityMismatch {
+                    context: "non-empty overflow_sha256 for zero overflow_count",
+                });
+            }
+            return Ok(Vec::new());
+        }
+        if let Some(cached) = self.overflow_cache.get(&desc.session_id) {
+            assert!(cached.len() == u32_to_usize(desc.overflow_count));
+            return Ok(cached.clone());
+        }
+        let expected_bytes = u32_to_usize(desc.overflow_count * DISCOVERY_ENTRY_BYTES);
+        assert!(expected_bytes <= u32_to_usize(DISCOVERY_OVERFLOW_BYTES_MAX));
+        let path = format!("/discovery/v1/overflow/{}", desc.session_id);
+        let resp = self
+            .transport
+            .send(Method::GET, &path, None, expected_bytes)
+            .await?;
+        if resp.status == StatusCode::SERVICE_UNAVAILABLE {
+            return Err(DiscoveryError::ServiceUnavailable);
+        }
+        if resp.status == StatusCode::NOT_FOUND {
+            return Err(DiscoveryError::StaleRouting {
+                session_id: desc.session_id,
+            });
+        }
+        if resp.status != StatusCode::OK {
+            return Err(DiscoveryError::HttpClient(format!(
+                "GET {path} returned HTTP {}",
+                resp.status
+            )));
+        }
+        if sha256_bytes(&resp.body) != desc.overflow_sha256 {
+            return Err(DiscoveryError::IntegrityMismatch {
+                context: "overflow payload sha256 mismatch",
+            });
+        }
+        let decoded = decode_discovery_overflow(
+            &resp.body,
+            desc.overflow_count,
+            desc.start_height,
+            desc.end_height,
+        )?;
+        if self.overflow_cache.len() >= u32_to_usize(CLIENT_SETUP_CACHE_MAX) {
+            self.overflow_cache.clear();
+        }
+        self.overflow_cache.insert(desc.session_id, decoded.clone());
+        assert!(decoded.len() == u32_to_usize(desc.overflow_count));
+        Ok(decoded)
+    }
+
     /// Privately fetches `epoch_id`'s row for `tag` via PIR (with 1x retry on `HTTP 409`),
-    /// verifies strict `0x00` row padding, and returns all matching `DiscoveryEntry` items.
+    /// merges any lossless overflow entries matching `tag`, verifies strict `0x00` row padding,
+    /// and returns all matching `DiscoveryEntry` items.
     pub async fn query_tag(
         &mut self,
         epoch_id: u32,
@@ -359,6 +437,7 @@ impl DiscoveryPirClient {
                 }
                 Err(DiscoveryError::StaleRouting { session_id }) => {
                     self.setup_cache.remove(&session_id);
+                    self.overflow_cache.remove(&session_id);
                     last_err = Some(DiscoveryError::StaleRouting { session_id });
                     if attempt + 1 == CLIENT_STALE_RETRY_MAX {
                         break;
@@ -419,9 +498,15 @@ impl DiscoveryPirClient {
             }
             matches.push(entry.clone());
         }
-        let max_slots = u32_to_usize(ironwood_pki_protocol::DISCOVERY_ROW_ENTRIES_COUNT_MAX);
+        if epoch_desc.overflow_count > 0 {
+            let overflow_entries = self.fetch_overflow(&epoch_desc).await?;
+            for entry in overflow_entries {
+                if entry.tag == tag {
+                    matches.push(entry);
+                }
+            }
+        }
         assert!(matches.iter().all(|e| e.tag == tag));
-        assert!(matches.len() <= max_slots);
         Ok(matches)
     }
 }

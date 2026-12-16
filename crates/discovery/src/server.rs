@@ -34,10 +34,11 @@ pub const MAP_SHA256_HEADER: &str = "x-map-sha256";
 /// Maximum accepted HTTP request body size for `/discovery/v1/query/{session_id}`.
 const QUERY_BODY_LIMIT_BYTES: usize = (P8_QUERY_REQUEST_BYTES as usize) + 1_024;
 
-/// Prepared epoch retained inside a published snapshot.
+/// Prepared span retained inside a published snapshot (P8 runtime + lossless overflow bytes).
 pub struct PublishedEpoch {
     pub descriptor: DiscoveryEpochDescriptor,
     pub runtime: Arc<PreparedDiscoveryTable>,
+    pub overflow_bytes: Bytes,
 }
 
 /// Immutable snapshot stored in one slot of the static 2-slot publication ring.
@@ -152,6 +153,7 @@ fn verify_final_epochs_immutable(
         };
         if next_desc.rows_sha256 != prev_desc.rows_sha256
             || next_desc.session_id != prev_desc.session_id
+            || next_desc.overflow_sha256 != prev_desc.overflow_sha256
             || next_desc.start_height != prev_desc.start_height
             || next_desc.end_height != prev_desc.end_height
             || !next_desc.state.is_final()
@@ -306,16 +308,19 @@ impl DiscoveryPirHost {
                 overflow_count,
                 prev_epoch.descriptor.rows_sha256,
                 prev_epoch.descriptor.public_sha256,
+                prev_epoch.descriptor.overflow_sha256,
             );
             assert!(descriptor.epoch_id == epoch_id);
             return Ok(Arc::new(PublishedEpoch {
                 descriptor,
                 runtime: prev_epoch.runtime.clone(),
+                overflow_bytes: prev_epoch.overflow_bytes.clone(),
             }));
         }
 
         let scratch = table_scratch.get_or_insert_with(|| vec![0u8; u32_to_usize(TABLE_BYTES)]);
         let built = state.build_epoch_table_into(epoch_id, scratch)?;
+        let (overflow_vec, overflow_sha256) = state.build_epoch_overflow(epoch_id)?;
         let runtime = Arc::new(self.engine.prepare_table(scratch, &built.row_counts)?);
         let descriptor = DiscoveryEpochDescriptor::new(
             &config.genesis_hash,
@@ -327,22 +332,25 @@ impl DiscoveryPirHost {
             built.overflow_count,
             built.rows_sha256,
             runtime.public_sha256(),
+            overflow_sha256,
         );
         state.mark_epoch_clean(epoch_id)?;
         assert!(descriptor.epoch_id == epoch_id);
         Ok(Arc::new(PublishedEpoch {
             descriptor,
             runtime,
+            overflow_bytes: Bytes::from(overflow_vec),
         }))
     }
 
-    /// Builds the Axum router serving `/discovery/v1/{map,setup/:session_id,query/:session_id}`.
+    /// Builds the Axum router serving `/discovery/v1/{map,setup,overflow,query}`.
     pub fn router(self: Arc<Self>) -> Router {
         assert!(self.scratch_pool.concurrency_max() == QUERY_CONCURRENCY_MAX);
         assert!(QUERY_BODY_LIMIT_BYTES >= u32_to_usize(P8_QUERY_REQUEST_BYTES));
         Router::new()
             .route("/discovery/v1/map", get(handle_get_map))
             .route("/discovery/v1/setup/:session_id", get(handle_get_setup))
+            .route("/discovery/v1/overflow/:session_id", get(handle_get_overflow))
             .route(
                 "/discovery/v1/query/:session_id",
                 post(handle_post_query).layer(DefaultBodyLimit::max(QUERY_BODY_LIMIT_BYTES)),
@@ -408,6 +416,42 @@ async fn handle_get_setup(
     assert!(setup_bytes.len() == epoch.runtime.public_setup_bytes().len());
     assert!(setup_bytes.len() == u32_to_usize(ironwood_pki_protocol::P8_PUBLIC_SETUP_BYTES));
     (StatusCode::OK, headers, setup_bytes).into_response()
+}
+
+/// `GET /discovery/v1/overflow/{session_id}`
+async fn handle_get_overflow(
+    State(host): State<Arc<DiscoveryPirHost>>,
+    Path(session_hex): Path<String>,
+) -> Response {
+    if host.is_catching_up() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let Ok(session_id) = SessionId::from_hex(&session_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let epoch_opt = host
+        .ring
+        .read()
+        .expect("publication ring lock")
+        .find_session(session_id);
+    let Some(epoch) = epoch_opt else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let expected_len = u32_to_usize(
+        epoch.descriptor.overflow_count * ironwood_pki_protocol::DISCOVERY_ENTRY_BYTES,
+    );
+    assert!(epoch.overflow_bytes.len() == expected_len);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    assert!(epoch.descriptor.session_id == session_id);
+    (StatusCode::OK, headers, epoch.overflow_bytes.clone()).into_response()
 }
 
 /// `POST /discovery/v1/query/{session_id}`

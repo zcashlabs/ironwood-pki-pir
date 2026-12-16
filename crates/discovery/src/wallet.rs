@@ -2,7 +2,8 @@
 
 use ironwood_pki_protocol::{
     DIVERSIFIER_BYTES, EncapsulationKey, KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES, KEY_BYTES,
-    KeyDigest, PK_D_BYTES, ShortReceiver, u32_to_usize,
+    KemDerivationScope, KeyDigest, PK_D_BYTES, ShortReceiver, derive_diversified_kem_seed,
+    u32_to_usize,
 };
 use ml_kem::kem::{Ciphertext, Decapsulate as _, Encapsulate as _, Key, KeyExport as _};
 use ml_kem::{DecapsulationKey, EncapsulationKey as MlKemEk, MlKem768, Seed};
@@ -61,6 +62,22 @@ impl IronwoodWalletIdentity {
             kem_seed,
             ek,
         })
+    }
+
+    /// Deterministically derives a diversified ML-KEM-768 wallet identity from an account's
+    /// network-scoped `account_kem_root`, `(scope, diversifier_index)`, and Ironwood `(d, pk_d)`.
+    pub fn derive_diversified(
+        account_kem_root: &[u8; 32],
+        scope: KemDerivationScope,
+        diversifier_index: u32,
+        diversifier: [u8; DIVERSIFIER_BYTES as usize],
+        pk_d: [u8; PK_D_BYTES as usize],
+    ) -> Result<Self, DiscoveryError> {
+        let kem_seed = derive_diversified_kem_seed(account_kem_root, scope, diversifier_index);
+        assert!(kem_seed.len() == u32_to_usize(ML_KEM_SEED_BYTES));
+        let identity = Self::from_seed(diversifier, pk_d, kem_seed)?;
+        assert!(identity.ek().as_bytes().len() == u32_to_usize(KEY_BYTES));
+        Ok(identity)
     }
 
     /// Generates a fresh random ML-KEM-768 wallet identity using OS CSPRNG (`getrandom`).

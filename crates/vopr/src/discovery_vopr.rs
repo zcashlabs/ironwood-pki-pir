@@ -14,9 +14,9 @@ use ironwood_pki_protocol::{
     DISCOVERY_SPAN_ENTRIES_TARGET, DiscoveryActionOutcome, DiscoveryEntry, DiscoveryTag,
     FINALITY_DEPTH_BLOCKS, ROW_BYTES, SessionId, TABLE_ROWS_COUNT, TableState,
     ZIP218_BLOCK_ACTIONS_MAX, ZIP218_BLOCK_DELIVERY_BYTES_MAX, const_assert, discovery_row_index,
-    discovery_session_id, div_floor_u32, encode_discovery_row, encode_registration_action,
-    is_discovery_span_sealed, parse_discovery_action, u32_to_usize, usize_to_u32,
-    verify_discovery_row_zero_padding,
+    discovery_session_id, div_floor_u32, encode_discovery_overflow, encode_discovery_row,
+    encode_registration_action, is_discovery_span_sealed, parse_discovery_action, sha256_bytes,
+    u32_to_usize, usize_to_u32, verify_discovery_row_zero_padding,
 };
 use sha2::{Digest, Sha256};
 
@@ -38,9 +38,18 @@ pub struct OracleDiscoveryEpoch {
     pub entries_count: u32,
     pub overflow_count: u32,
     pub rows: BTreeMap<u32, Vec<DiscoveryEntry>>,
+    pub overflow_entries: Vec<DiscoveryEntry>,
 }
 
 impl OracleDiscoveryEpoch {
+    /// Recomputes the exact SHA-256 of this span's lossless public overflow payload.
+    pub fn expected_overflow_sha256(&self) -> [u8; 32] {
+        assert!(self.overflow_entries.len() == u32_to_usize(self.overflow_count));
+        let bytes = encode_discovery_overflow(&self.overflow_entries);
+        let digest = sha256_bytes(&bytes);
+        assert!(digest.len() == 32);
+        digest
+    }
     /// Recomputes one expected `8,192 B` discovery row and verifies strict `0x00` padding.
     pub fn expected_row(&self, row_index: u32) -> [u8; ROW_BYTES as usize] {
         assert!(row_index < TABLE_ROWS_COUNT);
@@ -158,6 +167,7 @@ impl DiscoveryGenesisOracle {
                     entries_count: 0,
                     overflow_count: 0,
                     rows: BTreeMap::new(),
+                    overflow_entries: Vec::new(),
                 });
             }
             let epoch = epochs.last_mut().expect("active span exists");
@@ -177,8 +187,10 @@ impl DiscoveryGenesisOracle {
                     if usize_to_u32(bucket.len()).expect("bucket len fits u32")
                         >= DISCOVERY_ROW_ENTRIES_COUNT_MAX
                     {
+                        epoch.overflow_entries.push(entry.clone());
                         epoch.overflow_count += 1;
                         total_overflow_count += 1;
+                        running_hash = discovery_running_hash_update(&running_hash, &entry);
                     } else {
                         bucket.push(entry.clone());
                         epoch.entries_count += 1;
@@ -187,8 +199,9 @@ impl DiscoveryGenesisOracle {
                     }
                 }
             }
+            let total_indexed = epoch.entries_count + epoch.overflow_count;
             epoch.closed =
-                is_discovery_span_sealed(epoch.start_height, epoch.end_height, epoch.entries_count);
+                is_discovery_span_sealed(epoch.start_height, epoch.end_height, total_indexed);
         }
         let tip = self.blocks.last().expect("non-empty");
         assert!(tip.height >= self.activation_height);
@@ -474,9 +487,16 @@ impl DiscoverySimDriver {
             desc.start_height,
             desc.end_height,
             desc.entries_count,
+            desc.overflow_count,
             map.anchor_height,
         );
         assert!(desc.state == expected_state);
+        let expected_ovf_sha = o_epoch.expected_overflow_sha256();
+        assert!(
+            desc.overflow_sha256 == expected_ovf_sha,
+            "seed={seed} epoch={} overflow_sha256 mismatch vs oracle",
+            desc.epoch_id
+        );
 
         if check_full_rows_sha {
             let expected_sha = o_epoch.expected_rows_sha256();
@@ -490,6 +510,7 @@ impl DiscoverySimDriver {
                 desc.epoch_id,
                 &expected_sha,
                 &desc.public_sha256,
+                &expected_ovf_sha,
             );
             assert!(
                 desc.session_id == expected_sid,

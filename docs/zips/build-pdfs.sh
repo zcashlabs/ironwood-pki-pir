@@ -15,6 +15,7 @@ build_zip_pdf() {
     local md_file="$1"
     local pdf_file="$2"
     local title="$3"
+    local date_str="$4"
 
     # Keep the .md source in pure ZIP 0 Pandoc-Markdown format (indented metadata block at top),
     # while rendering a proper LaTeX cover title + single-page TOC for the PDF edition.
@@ -28,7 +29,7 @@ build_zip_pdf() {
         -M title="$title" \
         -M subtitle="ZIP: Unassigned | Status: Draft | Category: Standards / Wallet / Ecosystem | License: MIT" \
         -M author="Ryan Quinn Ford <ryan@zcashlabs.com>" \
-        -M date="2026-12-15" \
+        -M date="$date_str" \
         -V geometry:margin=0.9in \
         -V colorlinks=true -V linkcolor=blue -V urlcolor=blue -V fontsize=10pt
 }
@@ -36,11 +37,19 @@ build_zip_pdf() {
 build_zip_pdf \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-pki-pir.md" \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-pki-pir.pdf" \
-    "Draft ZIP: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood"
+    "Draft ZIP: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood" \
+    "2026-12-15"
+
+build_zip_pdf \
+    "$SCRIPT_DIR/draft-ford-ironwood-mlkem-payment-discovery-pir.md" \
+    "$SCRIPT_DIR/draft-ford-ironwood-mlkem-payment-discovery-pir.pdf" \
+    "Draft ZIP: Private Payment Discovery PIR, Lossless Overflow, and Seed Recovery for Ironwood" \
+    "2026-12-16"
 
 build_zip_pdf \
     "$SCRIPT_DIR/draft-ford-pq-onboarding-and-benefactor-relays.md" \
     "$SCRIPT_DIR/draft-ford-pq-onboarding-and-benefactor-relays.pdf" \
-    "Draft ZIP: Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays"
+    "Draft ZIP: Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays" \
+    "2026-12-15"
 
-echo "Built both ZIP PDFs in $SCRIPT_DIR"
+echo "Built all 3 ZIP PDFs in $SCRIPT_DIR"
