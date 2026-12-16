@@ -49,9 +49,9 @@ fn explicit_divisions_and_burn_economics() {
     assert_eq!(div_ceil_u32(24_577, DATA_TABLE_ENTRIES_COUNT_MAX), 2);
     assert_eq!(div_ceil_u32(u32::MAX, DATA_TABLE_ENTRIES_COUNT_MAX), 174_763);
 
-    assert_eq!(opaque_bytes_burn_zat(REGISTRATION_ACTION_BYTES), 95_040);
-    assert_eq!(opaque_bytes_burn_zat(DISCOVERY_ACTION_BYTES), 89_600);
-    assert_eq!(opaque_bytes_burn_zat(BLOCK_OPAQUE_BYTES_MAX), 2_621_440);
+    assert_eq!(zip317_registration_bundle_fee_zat(1), 6_000);
+    assert_eq!(zip317_registration_bundle_fee_zat(8), 48_000);
+    assert_eq!(zip317_delivery_logical_actions(1, DISCOVERY_ACTION_BYTES), 5);
 }
 
 #[test]

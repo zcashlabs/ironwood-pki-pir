@@ -10,7 +10,7 @@ use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use ironwood_pki_protocol::{
     DISCOVERY_HINT_BYTES, DiscoveryTag, EncapsulationKey, KEM_CIPHERTEXT_BYTES, KEY_BYTES,
-    OPAQUE_BYTE_BURN_ZAT, REGISTRATION_ACTION_BYTES, encode_discovery_action,
+    encode_discovery_action,
     encode_registration_action, parse_registration_action, u32_to_usize,
 };
 use tower::ServiceExt;
@@ -20,10 +20,10 @@ use crate::admission::{
     leading_zero_bits, solve_pow_challenge,
 };
 use crate::constants::{
-    FULL_BATCH_BUNDLE_BYTES, FULL_BATCH_ENVELOPE_BURN_ZAT, HOUR_SECONDS,
+    FULL_BATCH_BUNDLE_BYTES, FULL_BATCH_REGISTRATION_FEE_ZAT, HOUR_SECONDS,
     RELAY_CLIENT_SUBMISSIONS_PER_HOUR, RELAY_HOLD_SECONDS_MAX, RELAY_POW_CHALLENGE_SECONDS,
     RELAY_POW_DIFFICULTY_BITS_MIN, RELAY_QUEUE_ENTRIES_MAX, REQ_PQEK_BASE64URL_CHARS,
-    SOLO_ENVELOPE_BURN_ZAT, ZIP321_MEMO_BYTES_MAX,
+    SOLO_REGISTRATION_FEE_ZAT, ZIP321_MEMO_BYTES_MAX,
 };
 use crate::error::{RelayError, UriError};
 use crate::http::{
@@ -127,7 +127,7 @@ fn make_token_relay(
     let checker = InMemoryDuplicateChecker::new(2_048);
     let relay = BenefactorRelay::new(config, policy, checker).expect("valid relay config");
     assert!(relay.queued_entries_count() == 0);
-    assert!(relay.hourly_burn_spent_zat(1_000) == 0);
+    assert!(relay.hourly_fee_spent_zat(1_000) == 0);
     relay
 }
 
@@ -337,7 +337,7 @@ fn leading_zero_bits_edge_cases() {
 // --- Bounded BenefactorRelay & NU9 batching tests ---
 
 #[test]
-fn relay_flushes_eight_key_batch_sorted_with_exact_burn() {
+fn relay_flushes_eight_key_batch_sorted_with_exact_fee() {
     let mut relay = make_token_relay(RelayConfig::with_defaults(TEST_GENESIS_HASH));
     let proof = make_token_proof(b"valid-blind-rsa-token");
     let now: u64 = 10_000;
@@ -352,9 +352,9 @@ fn relay_flushes_eight_key_batch_sorted_with_exact_burn() {
     let plan = relay.try_flush(now).expect("flush").expect("8-key batch");
     assert_eq!(plan.actions_count(), 8);
     assert_eq!(plan.total_opaque_bytes(), FULL_BATCH_BUNDLE_BYTES);
-    assert_eq!(plan.required_burn_zat(), FULL_BATCH_ENVELOPE_BURN_ZAT);
+    assert_eq!(plan.required_fee_zat(), FULL_BATCH_REGISTRATION_FEE_ZAT);
     assert_eq!(relay.queued_entries_count(), 0);
-    assert_eq!(relay.hourly_burn_spent_zat(now), FULL_BATCH_ENVELOPE_BURN_ZAT);
+    assert_eq!(relay.hourly_fee_spent_zat(now), FULL_BATCH_REGISTRATION_FEE_ZAT);
 
     // Verify digests strictly ascending and actions pass hard bundle validator.
     let mut refs: Vec<&[u8]> = Vec::new();
@@ -404,10 +404,7 @@ fn relay_holds_partial_batch_until_deadline_and_supports_min_batch() {
         .expect("ok")
         .expect("4-key min batch");
     assert_eq!(min_plan.actions_count(), 4);
-    assert_eq!(
-        min_plan.required_burn_zat(),
-        4 * u64::from(REGISTRATION_ACTION_BYTES) * OPAQUE_BYTE_BURN_ZAT
-    );
+    assert_eq!(min_plan.required_fee_zat(), 4 * SOLO_REGISTRATION_FEE_ZAT);
 
     // Queue 2 keys and verify try_flush flushes partial batch at exact hold deadline (t + 300s).
     let t1 = t0 + 50;
@@ -419,7 +416,7 @@ fn relay_holds_partial_batch_until_deadline_and_supports_min_batch() {
         .expect("ok")
         .expect("partial batch at 300s");
     assert_eq!(partial.actions_count(), 2);
-    assert_eq!(partial.required_burn_zat(), 2 * SOLO_ENVELOPE_BURN_ZAT);
+    assert_eq!(partial.required_fee_zat(), 2 * SOLO_REGISTRATION_FEE_ZAT);
 }
 
 #[test]
@@ -487,9 +484,9 @@ fn relay_enforces_client_quota_and_duplicate_rejection() {
 }
 
 #[test]
-fn relay_enforces_hourly_burn_cap_and_recovers_after_hour() {
+fn relay_enforces_hourly_fee_cap_and_recovers_after_hour() {
     let mut tight_cfg = RelayConfig::with_defaults(TEST_GENESIS_HASH);
-    tight_cfg.hourly_burn_zat_max = FULL_BATCH_ENVELOPE_BURN_ZAT;
+    tight_cfg.hourly_fee_zat_max = FULL_BATCH_REGISTRATION_FEE_ZAT;
     let mut relay = make_token_relay(tight_cfg);
     let proof = make_token_proof(b"valid-blind-rsa-token");
     let t0: u64 = 30_000;
@@ -500,18 +497,18 @@ fn relay_enforces_hourly_burn_cap_and_recovers_after_hour() {
             .expect("queue 16 keys");
     }
     assert!(relay.try_flush(t0).expect("first 8 flush").is_some());
-    assert_eq!(relay.hourly_burn_remaining_zat(t0), 0);
+    assert_eq!(relay.hourly_fee_remaining_zat(t0), 0);
 
-    // Second batch hits hourly burn cap; remaining 8 keys stay safely queued.
-    let cap_err = relay.try_flush(t0 + 10).expect_err("burn cap");
-    assert!(matches!(cap_err, RelayError::HourlyBurnCapExceeded { .. }));
+    // Second batch hits hourly fee cap; remaining 8 keys stay safely queued.
+    let cap_err = relay.try_flush(t0 + 10).expect_err("fee cap");
+    assert!(matches!(cap_err, RelayError::HourlyFeeCapExceeded { .. }));
     assert_eq!(cap_err.http_status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(relay.queued_entries_count(), 8);
 
     // New intake is also rejected while hourly cap is exhausted.
     assert!(matches!(
         relay.submit(make_valid_ek(799), make_client_id(799), &proof, t0 + 11),
-        Err(RelayError::HourlyBurnCapExceeded { .. })
+        Err(RelayError::HourlyFeeCapExceeded { .. })
     ));
 
     // After sliding hour expires, queued 8 keys flush cleanly.

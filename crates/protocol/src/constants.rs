@@ -65,6 +65,8 @@ pub const ZIP218_BLOCK_ACTIONS_MAX: u32 = 330;
 pub const ZIP218_BLOCK_DELIVERY_BYTES_MAX: u32 = ZIP218_BLOCK_ACTIONS_MAX * MAX_DELIVERY_LEN;
 /// ZIP 317 Revision 4 delivery fee chunk size in bytes (matches ZIP 231 memo chunk size).
 pub const ZIP317_DELIVERY_CHUNK_BYTES: u32 = 272;
+/// ZIP 2009 / ZIP 317 marginal fee per logical action in zatoshis.
+pub const ZIP317_MARGINAL_FEE_ZAT: u64 = 1_000;
 /// BLAKE2b-256 16-byte personalization for hashing one `vDelivery[i]` entry.
 pub const DELIVERY_ENTRY_HASH_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnDlvEHash";
 /// BLAKE2b-256 16-byte personalization for `ironwood_delivery_digest`.
@@ -73,8 +75,6 @@ pub const DELIVERY_DIGEST_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnDlvrHash";
 pub const BUNDLE_REGISTRATION_ACTIONS_MAX: u32 = 8;
 /// Optional per-block `ZKR1` cap (`32 KiB/block`: <= 27 keys/blk, <= 41.3 GB/yr @ 25s).
 pub const BLOCK_OPAQUE_BYTES_MAX: u32 = 32_768;
-/// Consensus unconditional burn per opaque byte in zatoshis (~0.00095 ZEC/key).
-pub const OPAQUE_BYTE_BURN_ZAT: u64 = 80;
 
 // --- Payment Discovery (`ZKD1`) per-action & PIR geometry bounds ---
 

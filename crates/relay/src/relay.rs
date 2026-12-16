@@ -1,28 +1,29 @@
 //! Statically bounded, non-custodial benefactor registration relay (ZIP-XXXY §3 & NU9).
 //!
-//! All queue, per-client quota, and hourly burn-ledger storage is allocated once at startup with
+//! All queue, per-client quota, and hourly fee-ledger storage is allocated once at startup with
 //! fixed upper bounds. The relay accepts ONLY validated ML-KEM-768 encapsulation keys (`ek`) plus
 //! an admission proof—never Ironwood receivers `(d, pk_d)`, decapsulation keys, or user funds.
 
 use ironwood_pki_protocol::{
     BUNDLE_REGISTRATION_ACTIONS_MAX, DIGEST_BYTES, DiscoveryActionOutcome, EncapsulationKey,
-    KeyDigest, OPAQUE_BYTE_BURN_ZAT, REGISTRATION_ACTION_BYTES, RegistrationActionOutcome,
-    encode_registration_action_into, is_valid_fips203_ek_bytes, opaque_bytes_burn_zat,
-    parse_discovery_action, parse_registration_action, sorted_distinct_registration_order,
-    u32_to_usize, usize_to_u32,
+    KeyDigest, REGISTRATION_ACTION_BYTES, RegistrationActionOutcome,
+    encode_registration_action_into, is_valid_fips203_ek_bytes, parse_discovery_action,
+    parse_registration_action, sorted_distinct_registration_order, u32_to_usize, usize_to_u32,
+    zip317_registration_bundle_fee_zat,
 };
 
 use crate::admission::{AdmissionContext, AdmissionPolicy, AdmissionProof};
 use crate::constants::{
-    HOUR_SECONDS, RELAY_BATCH_ENTRIES_MAX, RELAY_BATCH_ENTRIES_MIN, RELAY_BURN_LEDGER_SLOTS_MAX,
-    RELAY_CLIENT_SUBMISSIONS_PER_HOUR, RELAY_CLIENT_TRACKER_SLOTS_MAX, RELAY_HOLD_SECONDS_MAX,
-    RELAY_HOURLY_BURN_ZAT_MAX, RELAY_QUEUE_ENTRIES_MAX, SOLO_ENVELOPE_BURN_ZAT,
+    HOUR_SECONDS, RELAY_BATCH_ENTRIES_MAX, RELAY_BATCH_ENTRIES_MIN,
+    RELAY_CLIENT_SUBMISSIONS_PER_HOUR, RELAY_CLIENT_TRACKER_SLOTS_MAX, RELAY_FEE_LEDGER_SLOTS_MAX,
+    RELAY_HOLD_SECONDS_MAX, RELAY_HOURLY_FEE_ZAT_MAX, RELAY_QUEUE_ENTRIES_MAX,
+    SOLO_REGISTRATION_FEE_ZAT,
 };
 use crate::error::RelayError;
 
-/// Maximum configurable hourly burn cap guaranteeing the static burn ledger cannot overflow.
-const BURN_CAP_STATIC_LEDGER_MAX_ZAT: u64 =
-    (RELAY_BURN_LEDGER_SLOTS_MAX as u64 - 1) * SOLO_ENVELOPE_BURN_ZAT;
+/// Maximum configurable hourly fee cap guaranteeing the static fee ledger cannot overflow.
+const FEE_CAP_STATIC_LEDGER_MAX_ZAT: u64 =
+    (RELAY_FEE_LEDGER_SLOTS_MAX as u64 - 1) * SOLO_REGISTRATION_FEE_ZAT;
 
 /// Opaque 32-byte salted client identity used exclusively for sliding hourly rate limiting.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
@@ -104,14 +105,14 @@ pub struct RelayConfig {
     pub batch_entries_max: u32,
     pub hold_seconds_max: u32,
     pub client_submissions_per_hour: u32,
-    pub hourly_burn_zat_max: u64,
+    pub hourly_fee_zat_max: u64,
 }
 
 impl RelayConfig {
-    /// Creates a `RelayConfig` initialized to exact ZIP-XXXY §1 defaults.
+    /// Creates a `RelayConfig` initialized to exact operational defaults.
     pub fn with_defaults(genesis_hash: [u8; 32]) -> Self {
         const { assert!(RELAY_QUEUE_ENTRIES_MAX == 1_024) };
-        const { assert!(RELAY_HOURLY_BURN_ZAT_MAX <= BURN_CAP_STATIC_LEDGER_MAX_ZAT) };
+        const { assert!(RELAY_HOURLY_FEE_ZAT_MAX <= FEE_CAP_STATIC_LEDGER_MAX_ZAT) };
         Self {
             genesis_hash,
             queue_entries_max: RELAY_QUEUE_ENTRIES_MAX,
@@ -119,7 +120,7 @@ impl RelayConfig {
             batch_entries_max: RELAY_BATCH_ENTRIES_MAX,
             hold_seconds_max: RELAY_HOLD_SECONDS_MAX,
             client_submissions_per_hour: RELAY_CLIENT_SUBMISSIONS_PER_HOUR,
-            hourly_burn_zat_max: RELAY_HOURLY_BURN_ZAT_MAX,
+            hourly_fee_zat_max: RELAY_HOURLY_FEE_ZAT_MAX,
         }
     }
 
@@ -150,15 +151,15 @@ impl RelayConfig {
                 reason: "client_submissions_per_hour must be in 1..=2",
             });
         }
-        if self.hourly_burn_zat_max < SOLO_ENVELOPE_BURN_ZAT
-            || self.hourly_burn_zat_max > BURN_CAP_STATIC_LEDGER_MAX_ZAT
+        if self.hourly_fee_zat_max < SOLO_REGISTRATION_FEE_ZAT
+            || self.hourly_fee_zat_max > FEE_CAP_STATIC_LEDGER_MAX_ZAT
         {
             return Err(RelayError::InvalidConfig {
-                reason: "hourly_burn_zat_max out of static ledger bounds",
+                reason: "hourly_fee_zat_max out of static ledger bounds",
             });
         }
         assert!(self.batch_entries_max <= BUNDLE_REGISTRATION_ACTIONS_MAX);
-        assert!(self.hourly_burn_zat_max >= SOLO_ENVELOPE_BURN_ZAT);
+        assert!(self.hourly_fee_zat_max >= SOLO_REGISTRATION_FEE_ZAT);
         Ok(())
     }
 }
@@ -181,7 +182,7 @@ pub struct RegistrationBundlePlan {
     digests: [KeyDigest; BUNDLE_REGISTRATION_ACTIONS_MAX as usize],
     actions_count: u32,
     total_opaque_bytes: u32,
-    required_burn_zat: u64,
+    required_fee_zat: u64,
     flushed_at_unix: u64,
 }
 
@@ -218,20 +219,20 @@ impl RegistrationBundlePlan {
         self.total_opaque_bytes
     }
 
-    /// Returns the exact consensus burn required across all actions in this bundle (zatoshis).
+    /// Returns the ZIP 317 Rev 4 conventional fee required across all actions in this bundle.
     #[inline]
-    pub fn required_burn_zat(&self) -> u64 {
-        let expected = u64::from(self.total_opaque_bytes) * OPAQUE_BYTE_BURN_ZAT;
-        assert!(self.required_burn_zat == expected);
-        assert!(self.required_burn_zat >= SOLO_ENVELOPE_BURN_ZAT);
-        self.required_burn_zat
+    pub fn required_fee_zat(&self) -> u64 {
+        let expected = zip317_registration_bundle_fee_zat(self.actions_count);
+        assert!(self.required_fee_zat == expected);
+        assert!(self.required_fee_zat >= SOLO_REGISTRATION_FEE_ZAT);
+        self.required_fee_zat
     }
 
     /// Returns the Unix timestamp at which this bundle was flushed.
     #[inline]
     pub fn flushed_at_unix(&self) -> u64 {
         assert!(self.actions_count >= 1);
-        assert!(self.required_burn_zat >= SOLO_ENVELOPE_BURN_ZAT);
+        assert!(self.required_fee_zat >= SOLO_REGISTRATION_FEE_ZAT);
         self.flushed_at_unix
     }
 }
@@ -278,15 +279,15 @@ pub fn plan_registration_bundle(
     }
 
     let total_opaque_bytes = actions_count * REGISTRATION_ACTION_BYTES;
-    let required_burn_zat = opaque_bytes_burn_zat(total_opaque_bytes);
-    assert!(required_burn_zat == u64::from(total_opaque_bytes) * OPAQUE_BYTE_BURN_ZAT);
+    let required_fee_zat = zip317_registration_bundle_fee_zat(actions_count);
+    assert!(required_fee_zat == u64::from(actions_count) * SOLO_REGISTRATION_FEE_ZAT);
 
     Ok(RegistrationBundlePlan {
         actions,
         digests,
         actions_count,
         total_opaque_bytes,
-        required_burn_zat,
+        required_fee_zat,
         flushed_at_unix,
     })
 }
@@ -632,29 +633,29 @@ fn check_existing_client_slot(
 }
 
 #[derive(Copy, Clone, Debug)]
-struct BurnRecord {
+struct FeeRecord {
     occupied: bool,
     flushed_at_unix: u64,
-    burn_zat: u64,
+    fee_zat: u64,
 }
 
-/// Statically allocated sliding 1-hour consensus burn ledger.
-struct HourlyBurnLedger {
-    records: Box<[BurnRecord]>,
+/// Statically allocated sliding 1-hour ZIP 317 fee ledger.
+struct HourlyFeeLedger {
+    records: Box<[FeeRecord]>,
     next_index: u32,
 }
 
-impl HourlyBurnLedger {
+impl HourlyFeeLedger {
     fn new() -> Self {
-        let cap = u32_to_usize(RELAY_BURN_LEDGER_SLOTS_MAX);
-        let empty = BurnRecord {
+        let cap = u32_to_usize(RELAY_FEE_LEDGER_SLOTS_MAX);
+        let empty = FeeRecord {
             occupied: false,
             flushed_at_unix: 0,
-            burn_zat: 0,
+            fee_zat: 0,
         };
         let records = vec![empty; cap].into_boxed_slice();
         assert!(records.len() == cap);
-        const { assert!(RELAY_BURN_LEDGER_SLOTS_MAX == 1_024) };
+        const { assert!(RELAY_FEE_LEDGER_SLOTS_MAX == 1_024) };
         Self {
             records,
             next_index: 0,
@@ -662,44 +663,44 @@ impl HourlyBurnLedger {
     }
 
     fn spent_in_window(&self, now_unix: u64) -> u64 {
-        assert!(self.next_index < RELAY_BURN_LEDGER_SLOTS_MAX);
+        assert!(self.next_index < RELAY_FEE_LEDGER_SLOTS_MAX);
         let window_seconds = u64::from(HOUR_SECONDS);
         let mut total_zat: u64 = 0;
 
         for record in self.records.iter() {
             if record.occupied && now_unix.saturating_sub(record.flushed_at_unix) < window_seconds {
-                total_zat = total_zat.saturating_add(record.burn_zat);
+                total_zat = total_zat.saturating_add(record.fee_zat);
             }
         }
-        assert!(self.records.len() == u32_to_usize(RELAY_BURN_LEDGER_SLOTS_MAX));
+        assert!(self.records.len() == u32_to_usize(RELAY_FEE_LEDGER_SLOTS_MAX));
         total_zat
     }
 
-    fn record_burn(&mut self, flushed_at_unix: u64, burn_zat: u64) {
-        assert!(self.next_index < RELAY_BURN_LEDGER_SLOTS_MAX);
-        assert!(burn_zat >= SOLO_ENVELOPE_BURN_ZAT);
+    fn record_fee(&mut self, flushed_at_unix: u64, fee_zat: u64) {
+        assert!(self.next_index < RELAY_FEE_LEDGER_SLOTS_MAX);
+        assert!(fee_zat >= SOLO_REGISTRATION_FEE_ZAT);
         let slot = &mut self.records[u32_to_usize(self.next_index)];
         if slot.occupied {
             let elapsed = flushed_at_unix.saturating_sub(slot.flushed_at_unix);
             assert!(elapsed >= u64::from(HOUR_SECONDS));
         }
-        *slot = BurnRecord {
+        *slot = FeeRecord {
             occupied: true,
             flushed_at_unix,
-            burn_zat,
+            fee_zat,
         };
-        self.next_index = (self.next_index + 1) % RELAY_BURN_LEDGER_SLOTS_MAX;
+        self.next_index = (self.next_index + 1) % RELAY_FEE_LEDGER_SLOTS_MAX;
     }
 }
 
-/// Statically bounded, non-custodial benefactor registration relay (ZIP-XXXY §3).
+/// Statically bounded, non-custodial benefactor registration relay.
 pub struct BenefactorRelay<P: AdmissionPolicy, D: ChainDuplicateChecker> {
     config: RelayConfig,
     policy: P,
     duplicate_checker: D,
     queue: PendingQueue,
     client_quotas: ClientQuotaTable,
-    burn_ledger: HourlyBurnLedger,
+    fee_ledger: HourlyFeeLedger,
 }
 
 impl<P: AdmissionPolicy, D: ChainDuplicateChecker> BenefactorRelay<P, D> {
@@ -712,9 +713,9 @@ impl<P: AdmissionPolicy, D: ChainDuplicateChecker> BenefactorRelay<P, D> {
         config.validate()?;
         let queue = PendingQueue::new(config.queue_entries_max);
         let client_quotas = ClientQuotaTable::new();
-        let burn_ledger = HourlyBurnLedger::new();
+        let fee_ledger = HourlyFeeLedger::new();
         assert!(queue.len_count() == 0);
-        assert!(burn_ledger.spent_in_window(0) == 0);
+        assert!(fee_ledger.spent_in_window(0) == 0);
 
         Ok(Self {
             config,
@@ -722,7 +723,7 @@ impl<P: AdmissionPolicy, D: ChainDuplicateChecker> BenefactorRelay<P, D> {
             duplicate_checker,
             queue,
             client_quotas,
-            burn_ledger,
+            fee_ledger,
         })
     }
 
@@ -766,24 +767,24 @@ impl<P: AdmissionPolicy, D: ChainDuplicateChecker> BenefactorRelay<P, D> {
         count
     }
 
-    /// Returns total consensus burn spent within the sliding 1-hour window ending at `now_unix`.
+    /// Returns total ZIP 317 fee spent within the sliding 1-hour window ending at `now_unix`.
     #[inline]
-    pub fn hourly_burn_spent_zat(&self, now_unix: u64) -> u64 {
-        let spent = self.burn_ledger.spent_in_window(now_unix);
-        assert!(spent <= self.config.hourly_burn_zat_max);
+    pub fn hourly_fee_spent_zat(&self, now_unix: u64) -> u64 {
+        let spent = self.fee_ledger.spent_in_window(now_unix);
+        assert!(spent <= self.config.hourly_fee_zat_max);
         spent
     }
 
-    /// Returns remaining hourly consensus burn capacity in zatoshis at `now_unix`.
+    /// Returns remaining hourly ZIP 317 fee capacity in zatoshis at `now_unix`.
     #[inline]
-    pub fn hourly_burn_remaining_zat(&self, now_unix: u64) -> u64 {
-        let spent = self.hourly_burn_spent_zat(now_unix);
-        let remaining = self.config.hourly_burn_zat_max.saturating_sub(spent);
-        assert!(spent + remaining == self.config.hourly_burn_zat_max);
+    pub fn hourly_fee_remaining_zat(&self, now_unix: u64) -> u64 {
+        let spent = self.hourly_fee_spent_zat(now_unix);
+        let remaining = self.config.hourly_fee_zat_max.saturating_sub(spent);
+        assert!(spent + remaining == self.config.hourly_fee_zat_max);
         remaining
     }
 
-    /// Validates admission proof, burn cap, queue bound, duplicates, and client quota, then queues
+    /// Validates admission proof, fee cap, queue bound, duplicates, and client quota, then queues
     /// the key for batched `ZKR1` registration.
     pub fn submit(
         &mut self,
@@ -800,7 +801,7 @@ impl<P: AdmissionPolicy, D: ChainDuplicateChecker> BenefactorRelay<P, D> {
             now_unix,
         };
         self.policy.verify(&context, proof)?;
-        self.check_burn_budget(now_unix, SOLO_ENVELOPE_BURN_ZAT)?;
+        self.check_fee_budget(now_unix, SOLO_REGISTRATION_FEE_ZAT)?;
 
         if self.queue.is_full() {
             return Err(RelayError::QueueFull {
@@ -888,8 +889,8 @@ impl<P: AdmissionPolicy, D: ChainDuplicateChecker> BenefactorRelay<P, D> {
 
         assert!(batch_count >= 1);
         assert!(batch_count <= self.config.batch_entries_max);
-        let required_burn_zat = opaque_bytes_burn_zat(batch_count * REGISTRATION_ACTION_BYTES);
-        self.check_burn_budget(now_unix, required_burn_zat)?;
+        let required_fee_zat = zip317_registration_bundle_fee_zat(batch_count);
+        self.check_fee_budget(now_unix, required_fee_zat)?;
 
         let first_ek = self.queue.pop_front().ek;
         let batch_keys: [EncapsulationKey; BUNDLE_REGISTRATION_ACTIONS_MAX as usize] =
@@ -908,24 +909,24 @@ impl<P: AdmissionPolicy, D: ChainDuplicateChecker> BenefactorRelay<P, D> {
             &self.config.genesis_hash,
             now_unix,
         )?;
-        assert!(plan.required_burn_zat() == required_burn_zat);
-        self.burn_ledger
-            .record_burn(now_unix, plan.required_burn_zat());
+        assert!(plan.required_fee_zat() == required_fee_zat);
+        self.fee_ledger
+            .record_fee(now_unix, plan.required_fee_zat());
         Ok(Some(plan))
     }
 
-    fn check_burn_budget(&self, now_unix: u64, required_zat: u64) -> Result<(), RelayError> {
-        assert!(required_zat >= SOLO_ENVELOPE_BURN_ZAT);
-        let spent_zat = self.burn_ledger.spent_in_window(now_unix);
+    fn check_fee_budget(&self, now_unix: u64, required_zat: u64) -> Result<(), RelayError> {
+        assert!(required_zat >= SOLO_REGISTRATION_FEE_ZAT);
+        let spent_zat = self.fee_ledger.spent_in_window(now_unix);
         let projected_zat = spent_zat.saturating_add(required_zat);
-        if projected_zat > self.config.hourly_burn_zat_max {
-            return Err(RelayError::HourlyBurnCapExceeded {
+        if projected_zat > self.config.hourly_fee_zat_max {
+            return Err(RelayError::HourlyFeeCapExceeded {
                 spent_zat,
                 required_zat,
-                cap_zat: self.config.hourly_burn_zat_max,
+                cap_zat: self.config.hourly_fee_zat_max,
             });
         }
-        assert!(projected_zat <= self.config.hourly_burn_zat_max);
+        assert!(projected_zat <= self.config.hourly_fee_zat_max);
         Ok(())
     }
 }

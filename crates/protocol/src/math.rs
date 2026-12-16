@@ -1,7 +1,5 @@
 //! Explicit division and integer conversion helpers enforcing TigerStyle arithmetic safety.
 
-use crate::constants::OPAQUE_BYTE_BURN_ZAT;
-
 /// Integer floor division with explicit preconditions and postconditions.
 ///
 /// Panics if `denominator == 0` because dividing by zero is always a programmer error.
@@ -69,15 +67,4 @@ pub fn usize_to_u32(value: usize) -> Option<u32> {
         assert!(value > u32_to_usize(u32::MAX));
     }
     converted
-}
-
-/// Computes the exact consensus burn in zatoshis for `opaque_bytes_count` opaque bytes.
-#[inline]
-pub fn opaque_bytes_burn_zat(opaque_bytes_count: u32) -> u64 {
-    const { assert!(OPAQUE_BYTE_BURN_ZAT > 0) };
-    let burn_zat = u64::from(opaque_bytes_count)
-        .checked_mul(OPAQUE_BYTE_BURN_ZAT)
-        .expect("u32 * OPAQUE_BYTE_BURN_ZAT cannot overflow u64");
-    assert!(burn_zat / OPAQUE_BYTE_BURN_ZAT == u64::from(opaque_bytes_count));
-    burn_zat
 }

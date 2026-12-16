@@ -90,10 +90,10 @@ fn onboard_bob_through_relay(bob: &IronwoodWalletIdentity) -> Vec<BlockAction> {
     assert!(plan.total_opaque_bytes() == REGISTRATION_ACTION_BYTES);
 
     println!(
-        "[2] Benefactor relay flushed {} ZKR1 action ({} B, burn {} zat)",
+        "[2] Benefactor relay flushed {} ZKR1 action ({} B, ZIP 317 Rev 4 fee {} zat)",
         plan.actions_count(),
         plan.total_opaque_bytes(),
-        plan.required_burn_zat()
+        plan.required_fee_zat()
     );
     plan.actions()
         .iter()

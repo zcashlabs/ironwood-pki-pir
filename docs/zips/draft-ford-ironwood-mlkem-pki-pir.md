@@ -640,12 +640,12 @@ logical actions (6,000 zatoshis):
   permanent PKI PIR RAM) at 68.43 ZEC/day.
 
 By contrast, Payment Discovery PIR epochs are ephemeral and can be expired once
-old epochs fall outside the wallet sync window. Addressing permanent PKI DRAM
-growth—whether through a consensus-enforced opaque-byte burn and per-block
-cap (for example, 32 KiB/block and 80 zatoshis/byte, which caps worst-case
-growth at 27 keys/block and 950.4 ZEC per million keys) or through a separate
-non-prunable registration mechanism—remains an open design question (see
-[Open Issues]).
+old epochs fall outside the wallet sync window. Relying on ZIP 317 Revision 4
+directly requires no additional consensus rule beyond the NU9 Ironwood delivery
+field, keeps honest benefactor sponsorship inexpensive (6 ZEC per 100,000
+users), and imposes a 60 ZEC conventional fee per million spam keys plus one
+shielded proof per action. Whether miner-bypassed stuffing warrants any future
+consensus-level bound remains an open operational question (see [Open Issues]).
 
 
 # Security Considerations
@@ -716,10 +716,11 @@ Proposed status.
 
 # Open Issues
 
-* **Permanent PKI DRAM pricing and per-block bounds.** Decide whether on-chain
-  `ZKR1` registration stays under ZIP 317 Revision 4 [^ironwood-delivery] or
-  requires a higher consensus burn / per-block cap to limit permanent PIR DRAM
-  growth below 7.26 GiB/day.
+* **Miner-bypassed PKI DRAM stuffing.** ZIP 317 Revision 4 [^ironwood-delivery]
+  prices `ZKR1` registrations at 6,000 zatoshis per key (60 ZEC per million
+  spam keys) under conventional mempool policy, with zero extra consensus
+  changes. Evaluate whether a colluding miner bypassing conventional fees poses
+  a practical operational risk at deployment scale.
 * **Archival availability of pruned `vDelivery` entries.** Decide whether
   `ZKR1` registrations remain in prunable `vDelivery` (relying on archival
   nodes and verified `"final"` table snapshots) or require a non-prunable

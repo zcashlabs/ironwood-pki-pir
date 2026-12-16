@@ -5,7 +5,7 @@ use blake2b_simd::Params;
 
 use crate::constants::{
     DELIVERY_DIGEST_PERSONALIZATION, DELIVERY_ENTRY_HASH_PERSONALIZATION, MAX_DELIVERY_LEN,
-    ZIP317_DELIVERY_CHUNK_BYTES,
+    REGISTRATION_ACTION_BYTES, ZIP317_DELIVERY_CHUNK_BYTES, ZIP317_MARGINAL_FEE_ZAT,
 };
 use crate::error::ProtocolError;
 use crate::math::{div_ceil_u32, u32_to_usize};
@@ -186,4 +186,17 @@ pub fn zip317_delivery_logical_actions(actions_count: u32, delivery_len: u32) ->
         .expect("ZIP 317 delivery logical actions fit in u32");
     assert!(total >= actions_count);
     total
+}
+
+/// Computes the ZIP 317 Revision 4 conventional fee in zatoshis for a `ZKR1` registration bundle
+/// of `actions_count` actions (`deliveryLen = 1,188 B`, `1 + ceil(1,188 / 272) = 6` logical
+/// actions per key at `ZIP317_MARGINAL_FEE_ZAT = 1,000 zat`).
+pub fn zip317_registration_bundle_fee_zat(actions_count: u32) -> u64 {
+    assert!(actions_count >= 1);
+    let extra_delivery = zip317_delivery_logical_actions(actions_count, REGISTRATION_ACTION_BYTES);
+    let total_logical = actions_count
+        .checked_add(extra_delivery)
+        .expect("total logical actions fit in u32");
+    assert!(total_logical == actions_count * 6);
+    u64::from(total_logical) * ZIP317_MARGINAL_FEE_ZAT
 }

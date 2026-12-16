@@ -3,22 +3,22 @@
 
 use ironwood_pki_protocol::{
     ACTION_OPAQUE_BYTES_MAX, BLOCK_OPAQUE_BYTES_MAX, BUNDLE_REGISTRATION_ACTIONS_MAX,
-    FINALITY_DEPTH_BLOCKS, KEY_BYTES, OPAQUE_BYTE_BURN_ZAT, REGISTRATION_ACTION_BYTES,
-    REGISTRATION_HEADER_BYTES, const_assert,
+    FINALITY_DEPTH_BLOCKS, KEY_BYTES, REGISTRATION_ACTION_BYTES, REGISTRATION_HEADER_BYTES,
+    ZIP317_MARGINAL_FEE_ZAT, const_assert,
 };
 
-// --- Derived consensus burn bounds (ZIP-XXXY §1 + NU9 per-action `ZKR1`) ---
+// --- Derived ZIP 317 Rev 4 fee bounds (NU9 per-action `ZKR1`, 6 logical actions/key) ---
 
-/// Exact consensus burn for a 1-action `ZKR1` registration (`1,188 B * 80 zat/B = 95,040`).
-pub const SOLO_ENVELOPE_BURN_ZAT: u64 = REGISTRATION_ACTION_BYTES as u64 * OPAQUE_BYTE_BURN_ZAT;
+/// ZIP 317 Rev 4 conventional fee for 1 `ZKR1` action (`(1 + ceil(1,188 / 272)) * 1,000 = 6,000`).
+pub const SOLO_REGISTRATION_FEE_ZAT: u64 = 6 * ZIP317_MARGINAL_FEE_ZAT;
 
 /// Total opaque bytes across a full 8-action NU9 registration bundle (`8 * 1,188 = 9,504 B`).
 pub const FULL_BATCH_BUNDLE_BYTES: u32 =
     BUNDLE_REGISTRATION_ACTIONS_MAX * REGISTRATION_ACTION_BYTES;
 
-/// Exact consensus burn for a full 8-action `ZKR1` bundle (`9,504 B * 80 zat/B = 760,320`).
-pub const FULL_BATCH_ENVELOPE_BURN_ZAT: u64 =
-    FULL_BATCH_BUNDLE_BYTES as u64 * OPAQUE_BYTE_BURN_ZAT;
+/// ZIP 317 Rev 4 conventional fee for a full 8-action `ZKR1` bundle (`8 * 6,000 = 48,000 zat`).
+pub const FULL_BATCH_REGISTRATION_FEE_ZAT: u64 =
+    BUNDLE_REGISTRATION_ACTIONS_MAX as u64 * SOLO_REGISTRATION_FEE_ZAT;
 
 // --- Wallet confirmation and delay bounds (ZIP-XXXY §1) ---
 
@@ -63,19 +63,19 @@ pub const RELAY_POW_CHALLENGE_SECONDS: u32 = 600;
 /// Maximum accepted submissions per client identity within a sliding 1-hour window.
 pub const RELAY_CLIENT_SUBMISSIONS_PER_HOUR: u32 = 2;
 
-/// Default operator hourly consensus burn cap in zatoshis (0.5 ZEC/hr, ~526 keys/hr).
-pub const RELAY_HOURLY_BURN_ZAT_MAX: u64 = 50_000_000;
+/// Default operator hourly ZIP 317 fee cap in zatoshis (`0.05 ZEC/hr`, ~833 keys/hr).
+pub const RELAY_HOURLY_FEE_ZAT_MAX: u64 = 5_000_000;
 
 // --- Sliding window, static table, and wire/URI bounds ---
 
-/// Number of seconds in one sliding rate-limit / burn-budget hour.
+/// Number of seconds in one sliding rate-limit / fee-budget hour.
 pub const HOUR_SECONDS: u32 = 3_600;
 
 /// Fixed capacity of the per-client hourly quota tracker (allocated once at startup).
 pub const RELAY_CLIENT_TRACKER_SLOTS_MAX: u32 = 4_096;
 
-/// Fixed capacity of the hourly burn ledger ring (exceeds max solo batches per hour).
-pub const RELAY_BURN_LEDGER_SLOTS_MAX: u32 = 1_024;
+/// Fixed capacity of the hourly fee ledger ring (exceeds max solo batches per hour).
+pub const RELAY_FEE_LEDGER_SLOTS_MAX: u32 = 1_024;
 
 /// Maximum byte length of a `relay_id` or `network` identifier in PoW challenges.
 pub const RELAY_LABEL_BYTES_MAX: u32 = 64;
@@ -116,15 +116,15 @@ pub const HTTP_CLIENT_ID_DOMAIN: &[u8] = b"zcash/ironwood/relay/v1/client-id\0";
 
 const_assert!(REGISTRATION_ACTION_BYTES == REGISTRATION_HEADER_BYTES + KEY_BYTES);
 const_assert!(REGISTRATION_ACTION_BYTES <= ACTION_OPAQUE_BYTES_MAX);
-const_assert!(SOLO_ENVELOPE_BURN_ZAT == 95_040);
+const_assert!(SOLO_REGISTRATION_FEE_ZAT == 6_000);
 const_assert!(FULL_BATCH_BUNDLE_BYTES == 9_504);
 const_assert!(FULL_BATCH_BUNDLE_BYTES <= BLOCK_OPAQUE_BYTES_MAX);
-const_assert!(FULL_BATCH_ENVELOPE_BURN_ZAT == 760_320);
+const_assert!(FULL_BATCH_REGISTRATION_FEE_ZAT == 48_000);
 const_assert!(
-    FULL_BATCH_ENVELOPE_BURN_ZAT
-        == BUNDLE_REGISTRATION_ACTIONS_MAX as u64 * SOLO_ENVELOPE_BURN_ZAT
+    FULL_BATCH_REGISTRATION_FEE_ZAT
+        == BUNDLE_REGISTRATION_ACTIONS_MAX as u64 * SOLO_REGISTRATION_FEE_ZAT
 );
-const_assert!(FULL_BATCH_ENVELOPE_BURN_ZAT > SOLO_ENVELOPE_BURN_ZAT);
+const_assert!(FULL_BATCH_REGISTRATION_FEE_ZAT > SOLO_REGISTRATION_FEE_ZAT);
 
 const_assert!(SHORT_ADDRESS_CONFIRMATIONS_MIN == 10);
 const_assert!(PERMANENT_QR_CONFIRMATIONS_MIN == FINALITY_DEPTH_BLOCKS);
@@ -148,9 +148,9 @@ const_assert!(RELAY_POW_CHALLENGE_SECONDS > 0);
 const_assert!(RELAY_POW_CHALLENGE_SECONDS <= HOUR_SECONDS);
 
 const_assert!(RELAY_CLIENT_SUBMISSIONS_PER_HOUR >= 1);
-const_assert!(RELAY_HOURLY_BURN_ZAT_MAX >= FULL_BATCH_ENVELOPE_BURN_ZAT);
+const_assert!(RELAY_HOURLY_FEE_ZAT_MAX >= FULL_BATCH_REGISTRATION_FEE_ZAT);
 const_assert!(
-    (RELAY_BURN_LEDGER_SLOTS_MAX as u64) > RELAY_HOURLY_BURN_ZAT_MAX / SOLO_ENVELOPE_BURN_ZAT
+    (RELAY_FEE_LEDGER_SLOTS_MAX as u64) > RELAY_HOURLY_FEE_ZAT_MAX / SOLO_REGISTRATION_FEE_ZAT
 );
 const_assert!(RELAY_CLIENT_TRACKER_SLOTS_MAX >= RELAY_QUEUE_ENTRIES_MAX);
 

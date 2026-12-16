@@ -43,18 +43,18 @@ pub use constants::{
     KEM_SHARED_SECRET_BYTES, KEY_BYTES, KEY_DIGEST_DOMAIN, MAX_DELIVERY_LEN,
     ML_KEM_768_COEFFS_COUNT, ML_KEM_768_POLY_BYTES, ML_KEM_768_POLYS_COUNT,
     ML_KEM_768_SEED_BYTES, ML_KEM_1024_KEY_BYTES, ML_KEM_MODULUS_Q, ML_KEM_POLY_COEFFS_COUNT,
-    MUTABLE_TABLES_DIFF_MAX, NU9_BRANCH_ID_REGTEST, OPAQUE_BYTE_BURN_ZAT, P8_PUBLIC_SETUP_BYTES,
+    MUTABLE_TABLES_DIFF_MAX, NU9_BRANCH_ID_REGTEST, P8_PUBLIC_SETUP_BYTES,
     P8_QUERY_REPLY_BYTES, P8_QUERY_REQUEST_BYTES, PK_D_BYTES, PROFILE_ID, PROTOCOL_ID,
     PUBLICATIONS_RETAINED_COUNT, PUBLISH_INTERVAL_BLOCKS, QUERY_CONCURRENCY_MAX, RANK_INDEX_BYTES,
     RECEIVER_BYTES, REGISTRATION_ACTION_BYTES, REGISTRATION_HEADER_BYTES, REGISTRATION_MAGIC,
     REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES, RUNNING_HASH_DOMAIN, SESSION_ID_DOMAIN,
     SHORT_RECEIVER_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT, ZIP218_BLOCK_ACTIONS_MAX,
-    ZIP218_BLOCK_DELIVERY_BYTES_MAX, ZIP317_DELIVERY_CHUNK_BYTES,
+    ZIP218_BLOCK_DELIVERY_BYTES_MAX, ZIP317_DELIVERY_CHUNK_BYTES, ZIP317_MARGINAL_FEE_ZAT,
 };
 pub use delivery::{
     delivery_entry_hash, encode_delivery_compact_size, ironwood_delivery_digest,
     ironwood_delivery_digest_from_entries, verify_delivery_entry_against_digest,
-    zip317_delivery_logical_actions,
+    zip317_delivery_logical_actions, zip317_registration_bundle_fee_zat,
 };
 pub use discovery::{
     DecodedDiscoveryRow, DiscoveryActionOutcome, DiscoveryEntry, DiscoveryPayloadRef, DiscoveryTag,
@@ -69,7 +69,7 @@ pub use map::{
     latest_publish_anchor,
 };
 pub use math::{
-    div_ceil_u32, div_exact_u32, div_floor_u32, opaque_bytes_burn_zat, u32_to_usize, usize_to_u32,
+    div_ceil_u32, div_exact_u32, div_floor_u32, u32_to_usize, usize_to_u32,
 };
 pub use table::{
     DataEntry, DecodedRow, SlotAddress, decode_data_row, decode_row_entry, encode_data_row,

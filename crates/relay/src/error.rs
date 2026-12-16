@@ -124,9 +124,9 @@ pub enum RelayError {
     #[error("relay queue full (capacity {capacity_entries})")]
     QueueFull { capacity_entries: u32 },
 
-    /// Global sliding hourly consensus burn cap would be exceeded.
-    #[error("relay hourly burn cap exceeded (spent {spent_zat} / cap {cap_zat} zat)")]
-    HourlyBurnCapExceeded {
+    /// Global sliding hourly ZIP 317 fee cap would be exceeded.
+    #[error("relay hourly fee cap exceeded (spent {spent_zat} / cap {cap_zat} zat)")]
+    HourlyFeeCapExceeded {
         spent_zat: u64,
         required_zat: u64,
         cap_zat: u64,
@@ -153,7 +153,7 @@ impl RelayError {
             | Self::AdmissionDenied { .. } => StatusCode::FORBIDDEN,
             Self::DuplicateKey => StatusCode::CONFLICT,
             Self::ClientQuotaExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
-            Self::QueueFull { .. } | Self::HourlyBurnCapExceeded { .. } => {
+            Self::QueueFull { .. } | Self::HourlyFeeCapExceeded { .. } => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
         };
