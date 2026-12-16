@@ -42,7 +42,7 @@ fn builder(n: u8, anchor: Anchor) -> Result<Builder> {
     )?)
 }
 
-fn path(mut layer: Vec<Tree>, mut index: usize) -> Result<MerklePath> {
+pub fn path(mut layer: Vec<Tree>, mut index: usize) -> Result<MerklePath> {
     ensure!(index < layer.len());
     let pos = u32::try_from(index)?;
     let mut siblings = [Tree::empty_leaf(); 32];
@@ -65,6 +65,11 @@ impl Purse {
     pub async fn shield(node: &Node, coin_height: u32) -> Result<Self> {
         let key = Option::<SpendingKey>::from(SpendingKey::from_bytes(rand::random()))
             .context("spending key")?;
+        Self::shield_to(node, coin_height, key).await
+    }
+
+    /// Fund a wallet-derived key from a mature regtest coinbase.
+    pub async fn shield_to(node: &Node, coin_height: u32, key: SpendingKey) -> Result<Self> {
         let coin = node.coin(coin_height).await?;
         let fvk = FullViewingKey::from(&key);
         let address = fvk.address_at(0u32, Scope::Internal);
@@ -88,6 +93,10 @@ impl Purse {
         node.broadcast(&tx).await?;
         node.confirm(&tx).await?;
         Ok(Self { key, note })
+    }
+
+    pub fn note(&self) -> Note {
+        self.note
     }
 
     async fn witness(&self, node: &Node, tip: u32) -> Result<MerklePath> {

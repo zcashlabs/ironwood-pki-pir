@@ -1,11 +1,6 @@
 //! Loopback-only live regtest stack. Use scripts/ziggura-regtest.py to own daemon lifetimes.
-mod benefactor;
-mod hybrid;
-mod node;
-mod publisher;
+use ironwood_regtest::{benefactor, hybrid, node, publisher, transaction, wallet};
 mod suite;
-mod transaction;
-mod wallet;
 
 use anyhow::{Result, ensure};
 use axum::Router;

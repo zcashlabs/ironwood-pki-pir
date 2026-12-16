@@ -40,7 +40,7 @@ async fn refresh(node: &Node, intake: &Intake) -> Result<()> {
     let tip = node.tip().await?;
     let hash = node.hash(tip).await?;
     for height in ACTIVATION..=tip {
-        for a in node.rpc.fetch_block_actions(height).await?.actions {
+        for a in node.block_actions(height).await?.actions {
             add(&a.opaque_bytes);
         }
     }
@@ -96,7 +96,7 @@ impl Relay {
         let Some(plan) = plan else { return Ok(None) };
         let entries = plan.actions().iter().map(|a| a.to_vec()).collect();
         let spend = self.funds.spend(node, entries).await?;
-        println!(
+        eprintln!(
             "Relay broadcasts a batch of {} in {}",
             plan.actions_count(),
             spend.tx.txid

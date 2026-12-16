@@ -127,7 +127,7 @@ impl Publisher {
                 self.discovery.ingest_block(0, node.genesis, &[])?;
                 continue;
             }
-            let block = node.rpc.fetch_block_actions(h).await?;
+            let block = node.block_actions(h).await?;
             ensure!(
                 Some(block.prev_block_hash) == self.registry.current_block_hash(),
                 "RPC chain changed at {h}"
@@ -146,8 +146,13 @@ impl Publisher {
             self.discovery
                 .ingest_block(h, block.block_hash, &block.actions)?;
             if self.registry.can_publish_tick() {
-                self.discovery.finish_catchup();
                 let snapshot = self.registry.publish_tick()?.clone();
+                // HTTP stays gated during replay. Only prepare native P8
+                // sessions for the snapshot that readers can actually see.
+                if h != target {
+                    continue;
+                }
+                self.discovery.finish_catchup();
                 self.pki_host
                     .publish_from_state(&self.registry, &snapshot)?;
                 self.discovery_host

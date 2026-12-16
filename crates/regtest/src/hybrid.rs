@@ -219,6 +219,13 @@ impl Wallet {
     }
 
     pub async fn receive(&self, node: &Node, e: &DiscoveryEntry) -> Result<Secrets> {
+        let (note, secrets) = self.receive_note(node, e).await?;
+        ensure!(note.value().inner() == VALUE);
+        Ok(secrets)
+    }
+
+    /// Return the authenticated, spendable note, including variable-value payments.
+    pub async fn receive_note(&self, node: &Node, e: &DiscoveryEntry) -> Result<(Note, Secrets)> {
         let block = node.block(e.height).await?;
         let iw = &block["tx"][e.tx_index as usize]["ironwood"];
         let entries = rpc_delivery(iw)?;
@@ -275,7 +282,7 @@ impl Wallet {
             Option::<RandomSeed>::from(RandomSeed::from_bytes(plain[20..52].try_into()?, &rho))
                 .context("rseed")?;
         let value = u64::from_le_bytes(plain[12..20].try_into()?);
-        ensure!(plain[0] == 3 && plain[1..12] == self.identity.diversifier && value == VALUE);
+        ensure!(plain[0] == 3 && plain[1..12] == self.identity.diversifier);
         let note = Option::<Note>::from(Note::from_parts(
             self.address,
             NoteValue::from_raw(value),
@@ -287,7 +294,7 @@ impl Wallet {
         ensure!(ExtractedNoteCommitment::from(note.commitment()).to_bytes() == cmx);
         let esk = IronwoodDomain::derive_esk(&note).context("esk")?;
         ensure!(IronwoodDomain::epk_bytes(&IronwoodDomain::ka_derive_public(&note, &esk)).0 == epk);
-        Ok(Secrets { kem, key })
+        Ok((note, Secrets { kem, key }))
     }
 }
 
