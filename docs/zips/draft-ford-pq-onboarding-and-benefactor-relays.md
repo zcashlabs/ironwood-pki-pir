@@ -229,6 +229,14 @@ wallets, one-off private payments, and receiving funds while an on-chain
 registration is awaiting confirmation. Wallets MAY transport `req-pqek` URIs
 over messaging, NFC, copy-paste, file exchange, or animated QR codes.
 
+* **Visual QR transport.** Because a full `req-pqek` URI exceeds 1,600
+  characters, wallets SHOULD NOT render it as a single dense static QR code.
+  When displaying a `req-pqek` request visually, wallets SHOULD wrap the exact
+  UTF-8 ZIP 321 URI in a multi-part animated UR fountain code (e.g., `ur:bytes`
+  with ~140-byte fragments at 200 ms / 5 fps, keeping each frame at QR Version
+  12 or lower at error-correction level M with a 4-module quiet zone) and
+  provide a direct copy/share URI action alongside the code.
+
 ## Sweepable gift links
 
 When a benefactor funds a single-use bearer gift account (such as a ZIP 324
@@ -253,9 +261,13 @@ benefactor relay or self-registration):
 1. The wallet MUST continue using `req-pqek` payment requests until the
    registration block reaches confirmation depth. RECOMMENDED thresholds at
    ZIP 218's 25-second target block spacing [^zip-0218] are at least **10
-   confirmations** (~4.2 minutes) for everyday mobile short QR display and
-   **1,000 confirmations** (~6.9 hours, `FINALITY_DEPTH_BLOCKS` in [^pki-pir])
-   before printing or engraving permanent physical signage.
+   inclusive confirmations** (~4.2 minutes) for everyday mobile short QR
+   display and **1,000 inclusive confirmations** (~6.9 hours,
+   `FINALITY_DEPTH_BLOCKS` in [^pki-pir]) before printing or engraving
+   permanent physical signage. (First private self-lookup against
+   `/registry/v1` becomes possible at **3 inclusive confirmations**, once the
+   registration block falls at or below `anchor_height = tip - 2` and a 4-block
+   publication tick completes.)
 2. Once confirmed, the wallet determines its `rank_index` from the canonical
    chain or `/registry/v1/map` and performs one self-check lookup against
    `/registry/v1` verifying that the returned entry satisfies
@@ -313,6 +325,15 @@ When flushing a batch of $1 \le k \le 8$ queued keys, the relay MUST:
 3. Construct a dedicated NU9 Ironwood delivery bundle [^ironwood-delivery]
    with `deliveryLen = 1188` containing exactly $k$ `ZKR1` actions and zero
    payment discovery actions, funded from the relay's own shielded balance.
+
+### Reorganization recovery
+
+A benefactor relay MUST track its broadcast `ZKR1` batch transactions against
+the canonical chain. If a chain reorganization orphans a previously broadcast
+or unfinalized batch transaction, the relay MUST refresh its shielded funding
+note state from the winning chain and re-enqueue any still-unregistered valid
+$\underline{\mathsf{ek}}$ entries from the orphaned batch (subject to the
+relay's configured queue lifetime) rather than dropping them silently.
 
 ## Normative wallet privacy and custody rules
 
@@ -408,9 +429,9 @@ optional Axum `/relay/v1` router is maintained in `crates/relay` of:
 * **Post-quantum blind admission tokens.** Track post-quantum blind signature
   standards to replace RFC 9474 Blind RSA tokens before cryptographically
   relevant quantum computers threaten redemption-time forgery.
-* **QR framing for `req-pqek`.** Standardize animated QR chunking (such as UR
-  or BBQr) for constrained scanners that cannot reliably read a ~1,700-character
-  static QR code.
+* **Dedicated UR type for `req-pqek`.** Decide whether animated `req-pqek` QR
+  codes standardize on generic `ur:bytes` or register a dedicated Zcash UR type
+  for hardware-wallet and cross-wallet scanner routing.
 * **ZIP 324 PQ extension.** Coordinate with ZIP 324 [^zip-0324] editors on
   explicit post-quantum gift-link semantics and recovery states.
 

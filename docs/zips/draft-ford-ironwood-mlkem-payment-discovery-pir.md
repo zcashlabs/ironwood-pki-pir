@@ -445,7 +445,17 @@ On a reorganization to inclusive common ancestor $h_{\text{common}}$ within
    ancestor span's `(end_height, closed)` flags without touching any `"final"`
    span.
 4. Set `catching_up = true` (returning HTTP `503`) until replay reaches the new
-   chain anchor.
+   canonical chain anchor and all native P8 sessions for that anchor are
+   prepared.
+
+Publishers syncing from `activation_height` (or across spans older than a
+node's historical replay window) MUST read canonical blocks from an unpruned
+archival node or block archive retaining `vDelivery` bytes for every block in
+their indexing window, and MUST keep the publication gate closed (returning
+HTTP `503`) throughout cold startup replay. Because blocks are indexed up to
+$h_{\text{anchor}} = h_{\text{tip}} - 2$, a newly mined payment first becomes
+discoverable at **3 inclusive confirmations** (two blocks mined after
+inclusion), aligned to the next publication tick.
 
 ## PIR table geometry and lossless per-span overflow
 
@@ -586,6 +596,19 @@ $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
    decrypted note commitment matches `cmx`. If `tag` was a `first_contact_tag`
    or `channel_tag(ss, c)`, add `channel_tag(ss, c + 1)` to the watched tag
    set and scan forward.
+6. **Sender outgoing recovery (`outCiphertext`).** To enable deterministic
+   sender recovery from seed without retaining recipient KEM secrets, a sender
+   holding an outgoing viewing key `ovk` derives an entry-bound outgoing cipher
+   key:
+   $$\mathsf{entry\_hash} = \mathsf{BLAKE2b\text{-}256}(\text{"ZTxIdIrnDlvEHash"}, \mathsf{vDelivery}[i])$$
+   $$\underline{\mathsf{ock}}' = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDscvHybOck"}, \underline{\mathsf{ock}} \mathbin{\|} \mathsf{entry\_hash} \mathbin{\|} \underline{\mathsf{genesis\_hash}})$$
+   and encrypts $(\underline{\mathsf{pk_d}} \mathbin{\|} \underline{\mathsf{note\_key}})$
+   in `outCiphertext` under $\underline{\mathsf{ock}}'$ (in place of
+   $(\underline{\mathsf{pk_d}} \mathbin{\|} \underline{\mathsf{esk}})$ under
+   $\underline{\mathsf{ock}}$). On seed restore, the sender recomputes
+   $\underline{\mathsf{ock}}'$ from the action and `entry_hash` (without
+   decapsulating `kem_ct`), recovers $\underline{\mathsf{note\_key}}$, and
+   decrypts `encCiphertext`.
 
 ## Offline recovery, archival retention, and seed restoration
 

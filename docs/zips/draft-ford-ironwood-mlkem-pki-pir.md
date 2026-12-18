@@ -333,7 +333,11 @@ The 79-byte short PQ receiver payload is:
 
 Short PQ receivers MUST be carried under a dedicated ZIP 316 Unified Address
 receiver typecode (TBD; see [Open Issues]) so legacy wallets fail closed rather
-than downgrading to ECDH-only encryption.
+than downgrading to ECDH-only encryption. When rendered as a static QR code,
+wallets MUST encode the exact UTF-8 textual address string (such as the
+uppercase Bech32m Unified Address matching clipboard export) rather than raw
+79-byte binary octets, ensuring stock mobile cameras and QR alphanumeric mode
+decode it reliably.
 
 A wallet MUST NOT present a short PQ receiver containing `rank_index` until its
 registration transaction has reached sufficient confirmations on the canonical
@@ -393,14 +397,24 @@ block spacing [^zip-0218]), `PUBLISH_INTERVAL_BLOCKS = 4` (100 seconds), and
 `FINALITY_DEPTH_BLOCKS = 1000` (about 6.9 hours).
 
 * **Anchor height.** Given chain tip height $h_{\text{tip}} \ge \mathsf{activation\_height} + 2$,
-  the anchor height is $h_{\text{anchor}} = h_{\text{tip}} - 2$.
+  the anchor height is $h_{\text{anchor}} = h_{\text{tip}} - 2$. Because a block
+  at height $h$ is included once $h \le h_{\text{anchor}}$ ($h_{\text{tip}} - h \ge 2$),
+  first publication occurs at **3 inclusive confirmations** (two blocks mined
+  after inclusion), aligned to the next 4-block tick.
 * **Unconditional tick publication.** A publisher MUST emit a canonical
   publication at every anchor height satisfying
   $(h_{\text{anchor}} - \mathsf{activation\_height}) \bmod 4 = 0$, whether or
   not new registrations arrived since the previous tick.
+* **Archival block source.** Because full nodes MAY prune `vDelivery` bytes
+  after validation [^ironwood-delivery] or bound historical tree-replay depth,
+  a publisher syncing from `activation_height` MUST read canonical blocks from
+  an unpruned archival node or block archive that retains `vDelivery` bytes for
+  every block since `activation_height`.
 * **Catch-up behavior.** While catching up after startup or a chain
   reorganization, a query host MUST return HTTP `503 Service Unavailable`
-  rather than serving a partial publication.
+  rather than serving a partial or intermediate-replay publication. The
+  publication gate MUST remain closed until replay reaches the target canonical
+  anchor and all native P8 sessions for that anchor are prepared.
 * **Reorganization handling.** On a chain reorganization to common ancestor
   height $h_{\text{common}} \ge h_{\text{anchor}} - 1000$, the publisher MUST
   retain all canonical registrations at heights $\le h_{\text{common}}$
