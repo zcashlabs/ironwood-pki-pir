@@ -340,6 +340,47 @@ async fn end_to_end_ml_kem_768_pki_and_discovery_regtest_poc() {
     assert_eq!(alice.note_key_alice, note_key_bob);
     assert_eq!(alice.next_tag_alice, channel_tag(&POC_GENESIS, &ss_bob, 1));
 
+    // Verify outset direct ML-KEM-768 trial decryption works identically on the same 1,120 B
+    // on-chain opaque payload without using Discovery PIR (and ignores the dummy action).
+    let (enc_note, sealed_key) = ironwood_pki_discovery::seal_hybrid_note_ciphertext(
+        &POC_GENESIS,
+        &bob.diversifier,
+        &bob.pk_d,
+        &bob_digest,
+        &recovered_entry,
+        &alice.ephemeral_key,
+        &alice.cmx,
+        &alice.ecdh_ss,
+        &alice.ss_alice,
+        b"e2e-hybrid-note-plaintext",
+    )
+    .expect("seal hybrid note ciphertext");
+    assert_eq!(sealed_key, alice.note_key_alice);
+    let dummy_payload =
+        ironwood_pki_discovery::dummy_ml_kem_opaque_payload_1120().expect("dummy 1120 payload");
+    let bundle = [
+        ironwood_pki_discovery::OpaqueActionCiphertext {
+            opaque_payload: &recovered_entry,
+            ephemeral_key: alice.ephemeral_key,
+            cmx: alice.cmx,
+            ecdh_shared_secret: alice.ecdh_ss,
+            enc_ciphertext: &enc_note,
+        },
+        ironwood_pki_discovery::OpaqueActionCiphertext {
+            opaque_payload: &dummy_payload,
+            ephemeral_key: [0x11u8; 32],
+            cmx: [0x22u8; 32],
+            ecdh_shared_secret: [0x33u8; 32],
+            enc_ciphertext: &[0x99u8; 580],
+        },
+    ];
+    let direct_hits = bob.trial_decrypt_bundle(&POC_GENESIS, &bundle);
+    assert_eq!(direct_hits.len(), 1);
+    assert_eq!(direct_hits[0].action_index, 0);
+    assert_eq!(direct_hits[0].note.plaintext, b"e2e-hybrid-note-plaintext");
+    assert_eq!(direct_hits[0].note.kem_shared_secret, alice.ss_alice);
+    assert_eq!(direct_hits[0].note.note_key, alice.note_key_alice);
+
     pki.pki_task.abort();
     disc_task.abort();
 }

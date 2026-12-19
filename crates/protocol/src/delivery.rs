@@ -1,11 +1,11 @@
-//! NU9 Ironwood opaque delivery bundle digests and ZIP 317 Rev 4 fee helpers matching
-//! `draft-valargroup-ironwood-delivery-field.md`.
+//! NU9 Ironwood opaque action payload bundle digests and ZIP 317 Rev 4 fee helpers matching
+//! *Opaque Action Payloads for Ironwood* (`vOpaquePayloads`, `opaquePayloadLen`).
 
 use blake2b_simd::Params;
 
 use crate::constants::{
-    DELIVERY_DIGEST_PERSONALIZATION, DELIVERY_ENTRY_HASH_PERSONALIZATION, MAX_DELIVERY_LEN,
-    REGISTRATION_ACTION_BYTES, ZIP317_DELIVERY_CHUNK_BYTES, ZIP317_MARGINAL_FEE_ZAT,
+    DELIVERY_DIGEST_PERSONALIZATION, DELIVERY_ENTRY_HASH_PERSONALIZATION, MAX_OPAQUE_PAYLOAD_LEN,
+    REGISTRATION_ACTION_BYTES, ZIP317_MARGINAL_FEE_ZAT, ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES,
 };
 use crate::error::ProtocolError;
 use crate::math::{div_ceil_u32, u32_to_usize};
@@ -15,10 +15,10 @@ const COMPACT_SIZE_SINGLE_BYTE_MAX: u32 = 252;
 /// Leading marker byte for 2-byte little-endian `compactSize` values (`253..=65,535`).
 const COMPACT_SIZE_U16_MARKER: u8 = 0xFD;
 
-/// Encodes `delivery_len` (`1..=2,048`) as a canonical ZIP 248 `compactSize` into a 3-byte buffer,
-/// returning `(buffer, encoded_len)` where `encoded_len` is `1` or `3`.
+/// Encodes `opaque_payload_len` (`1..=2,048`) as a canonical ZIP 248 `compactSize` into a 3-byte
+/// buffer, returning `(buffer, encoded_len)` where `encoded_len` is `1` or `3`.
 pub fn encode_delivery_compact_size(delivery_len: u32) -> Result<([u8; 3], u32), ProtocolError> {
-    if delivery_len == 0 || delivery_len > MAX_DELIVERY_LEN {
+    if delivery_len == 0 || delivery_len > MAX_OPAQUE_PAYLOAD_LEN {
         return Err(ProtocolError::InvalidDeliveryLength { delivery_len });
     }
     let mut out = [0u8; 3];
@@ -37,10 +37,10 @@ pub fn encode_delivery_compact_size(delivery_len: u32) -> Result<([u8; 3], u32),
     Ok((out, 3))
 }
 
-/// Computes `entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", entry)` for one delivery entry.
+/// Computes `payload_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", payload)` for one `vOpaquePayloads[i]`.
 pub fn delivery_entry_hash(entry: &[u8]) -> Result<[u8; 32], ProtocolError> {
     let len = u32::try_from(entry.len()).unwrap_or(u32::MAX);
-    if len == 0 || len > MAX_DELIVERY_LEN {
+    if len == 0 || len > MAX_OPAQUE_PAYLOAD_LEN {
         return Err(ProtocolError::InvalidDeliveryLength { delivery_len: len });
     }
     let digest = Params::new()
@@ -52,12 +52,12 @@ pub fn delivery_entry_hash(entry: &[u8]) -> Result<[u8; 32], ProtocolError> {
         .try_into()
         .expect("BLAKE2b-256 outputs 32 bytes");
     assert!(bytes.len() == 32);
-    assert!(entry.len() <= u32_to_usize(MAX_DELIVERY_LEN));
+    assert!(entry.len() <= u32_to_usize(MAX_OPAQUE_PAYLOAD_LEN));
     Ok(bytes)
 }
 
-/// Computes `ironwood_delivery_digest = BLAKE2b-256("ZTxIdIrnDlvrHash", compactSize(deliveryLen)
-/// || entry_hash[0] || ... || entry_hash[n - 1])`.
+/// Computes `opaque_payload_digest = BLAKE2b-256("ZTxIdIrnDlvrHash", compactSize(opaquePayloadLen)
+/// || payload_hash[0] || ... || payload_hash[n - 1])`.
 pub fn ironwood_delivery_digest(
     delivery_len: u32,
     entry_hashes: &[[u8; 32]],
@@ -86,7 +86,7 @@ pub fn ironwood_delivery_digest(
     Ok(bytes)
 }
 
-/// Computes `ironwood_delivery_digest` directly from equal-length raw `vDelivery` entries.
+/// Computes the opaque payload bundle digest directly from equal-length raw `vOpaquePayloads`.
 pub fn ironwood_delivery_digest_from_entries(
     delivery_len: u32,
     entries: &[&[u8]],
@@ -175,28 +175,38 @@ pub fn verify_delivery_entry_against_digest(
     Ok(())
 }
 
-/// Computes the ZIP 317 Revision 4 extra logical actions contributed by an Ironwood delivery
-/// bundle: `actions_count * ceil(delivery_len / 272)` (in addition to `actions_count` base).
-pub fn zip317_delivery_logical_actions(actions_count: u32, delivery_len: u32) -> u32 {
-    assert!(delivery_len >= 1);
-    assert!(delivery_len <= MAX_DELIVERY_LEN);
-    let chunks_per_action = div_ceil_u32(delivery_len, ZIP317_DELIVERY_CHUNK_BYTES);
+/// Computes the ZIP 317 Revision 4 extra logical actions contributed by an Ironwood opaque-payload
+/// bundle: `actions_count * ceil(opaque_payload_len / 500)` (in addition to `actions_count` base).
+///
+/// Under the `500`-byte fee quantum of *Opaque Action Payloads for Ironwood*, `1,088 B`, `1,120 B`,
+/// and `1,188 B` all contribute `3` extra logical actions (`1 + 3 = 4` logical actions = `4,000 zat`).
+pub fn zip317_opaque_payload_logical_actions(actions_count: u32, opaque_payload_len: u32) -> u32 {
+    assert!(opaque_payload_len >= 1);
+    assert!(opaque_payload_len <= MAX_OPAQUE_PAYLOAD_LEN);
+    let chunks_per_action = div_ceil_u32(opaque_payload_len, ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES);
     let total = actions_count
         .checked_mul(chunks_per_action)
-        .expect("ZIP 317 delivery logical actions fit in u32");
+        .expect("ZIP 317 opaque payload logical actions fit in u32");
     assert!(total >= actions_count);
     total
 }
 
+/// Legacy alias for [`zip317_opaque_payload_logical_actions`].
+#[inline]
+pub fn zip317_delivery_logical_actions(actions_count: u32, delivery_len: u32) -> u32 {
+    zip317_opaque_payload_logical_actions(actions_count, delivery_len)
+}
+
 /// Computes the ZIP 317 Revision 4 conventional fee in zatoshis for a `ZKR1` registration bundle
-/// of `actions_count` actions (`deliveryLen = 1,188 B`, `1 + ceil(1,188 / 272) = 6` logical
+/// of `actions_count` actions (`opaquePayloadLen = 1,188 B`, `1 + ceil(1,188 / 500) = 4` logical
 /// actions per key at `ZIP317_MARGINAL_FEE_ZAT = 1,000 zat`).
 pub fn zip317_registration_bundle_fee_zat(actions_count: u32) -> u64 {
     assert!(actions_count >= 1);
-    let extra_delivery = zip317_delivery_logical_actions(actions_count, REGISTRATION_ACTION_BYTES);
+    let extra_payload =
+        zip317_opaque_payload_logical_actions(actions_count, REGISTRATION_ACTION_BYTES);
     let total_logical = actions_count
-        .checked_add(extra_delivery)
+        .checked_add(extra_payload)
         .expect("total logical actions fit in u32");
-    assert!(total_logical == actions_count * 6);
+    assert!(total_logical == actions_count * 4);
     u64::from(total_logical) * ZIP317_MARGINAL_FEE_ZAT
 }

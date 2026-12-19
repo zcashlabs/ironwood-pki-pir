@@ -47,7 +47,9 @@ async fn refresh(node: &Node, intake: &Intake) -> Result<()> {
     let pending = node.call("getrawmempool", json!([])).await?;
     for id in pending.as_array().context("mempool")? {
         let tx = node.call("getrawtransaction", json!([id, 1])).await?;
-        if tx["ironwood"].get("vDelivery").is_some() {
+        if tx["ironwood"].get("vOpaquePayloads").is_some()
+            || tx["ironwood"].get("vDelivery").is_some()
+        {
             for entry in rpc_delivery(&tx["ironwood"])? {
                 add(&entry);
             }

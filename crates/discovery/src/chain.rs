@@ -474,8 +474,10 @@ pub fn parse_rpc_block_json(block_json: &Value) -> Result<BlockActions, Discover
     for (tx_idx_usize, tx) in txs.iter().enumerate() {
         // NU9 consensus forbids opaque_bytes in coinbase (tx_index == 0).
         if tx_idx_usize == 0 {
-            if has_delivery_fields(&tx["ironwood"]) {
-                return Err(DiscoveryError::ChainSource("coinbase delivery".into()));
+            if has_opaque_payload_fields(&tx["ironwood"]) {
+                return Err(DiscoveryError::ChainSource(
+                    "coinbase opaque payload".into(),
+                ));
             }
             continue;
         }
@@ -518,14 +520,65 @@ pub fn rpc_display_hash(raw: &str) -> Result<[u8; 32], DiscoveryError> {
     Ok(hash)
 }
 
-fn has_delivery_fields(iw: &Value) -> bool {
-    ["vDelivery", "deliveryLen", "ironwood_delivery_digest"]
-        .iter()
-        .any(|key| iw.get(key).is_some())
+fn has_opaque_payload_fields(iw: &Value) -> bool {
+    [
+        "vOpaquePayloads",
+        "opaquePayloadLen",
+        "ironwood_opaque_payloads_digest",
+        "ironwood_opaque_payload_digest",
+        "vDelivery",
+        "deliveryLen",
+        "ironwood_delivery_digest",
+    ]
+    .iter()
+    .any(|key| iw.get(key).is_some())
         || iw.get("bundleVariant").is_some_and(|variant| variant != 0)
 }
 
-/// Extracts non-empty delivery entries from one non-coinbase transaction.
+/// Selects a required JSON field accepting both *Opaque Action Payloads for Ironwood* field names
+/// (`primary`) and legacy Ziggura regtest delivery field names (`legacy`), rejecting conflicting
+/// values if both are present.
+fn select_rpc_field<'a>(
+    iw: &'a Value,
+    primary: &str,
+    legacy: &str,
+) -> Result<Option<&'a Value>, DiscoveryError> {
+    assert!(!primary.is_empty());
+    assert!(!legacy.is_empty());
+    match (iw.get(primary), iw.get(legacy)) {
+        (Some(a), Some(b)) if a != b => Err(DiscoveryError::ChainSource(
+            "conflicting opaque payload and legacy delivery RPC fields".into(),
+        )),
+        (Some(a), _) => Ok(Some(a)),
+        (None, Some(b)) => Ok(Some(b)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Selects the bundle opaque payload digest from any supported JSON-RPC field name, rejecting
+/// conflicting digest values if multiple field names are present.
+fn select_rpc_digest<'a>(iw: &'a Value) -> Result<Option<&'a Value>, DiscoveryError> {
+    let mut selected: Option<&'a Value> = None;
+    for key in [
+        "ironwood_opaque_payloads_digest",
+        "ironwood_opaque_payload_digest",
+        "ironwood_delivery_digest",
+    ] {
+        if let Some(val) = iw.get(key) {
+            if let Some(prev) = selected
+                && prev != val
+            {
+                return Err(DiscoveryError::ChainSource(
+                    "conflicting opaque payload digest RPC fields".into(),
+                ));
+            }
+            selected = Some(val);
+        }
+    }
+    Ok(selected)
+}
+
+/// Extracts non-empty opaque action payloads from one non-coinbase transaction.
 fn parse_rpc_tx_actions(
     tx_index: u32,
     tx_json: &Value,
@@ -533,7 +586,7 @@ fn parse_rpc_tx_actions(
 ) -> Result<(), DiscoveryError> {
     assert!(tx_index >= 1);
     if let Some(iw) = tx_json.get("ironwood")
-        && has_delivery_fields(iw)
+        && has_opaque_payload_fields(iw)
     {
         for (index, opaque_bytes) in rpc_delivery(iw)?.into_iter().enumerate() {
             out.push(BlockAction {
@@ -582,11 +635,17 @@ fn parse_rpc_tx_actions(
     Ok(())
 }
 
-/// Check action alignment and the digest from the trusted full node before indexing.
-pub fn rpc_delivery(iw: &Value) -> Result<Vec<Vec<u8>>, DiscoveryError> {
-    let invalid = || DiscoveryError::ChainSource("invalid Ironwood delivery bundle".into());
-    let len = iw["deliveryLen"].as_u64().ok_or_else(invalid)?;
-    let entries = iw["vDelivery"].as_array().ok_or_else(invalid)?;
+/// Validates and extracts `vOpaquePayloads` (or legacy `vDelivery`) from an Ironwood bundle JSON
+/// object, checking `bundleVariant == 2`, length bounds, action cardinality, and the consensus
+/// opaque payload digest before indexing.
+pub fn rpc_opaque_payloads(iw: &Value) -> Result<Vec<Vec<u8>>, DiscoveryError> {
+    let invalid = || DiscoveryError::ChainSource("invalid Ironwood opaque payload bundle".into());
+    let len = select_rpc_field(iw, "opaquePayloadLen", "deliveryLen")?
+        .and_then(Value::as_u64)
+        .ok_or_else(invalid)?;
+    let entries = select_rpc_field(iw, "vOpaquePayloads", "vDelivery")?
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
     let count = iw["actions"].as_array().ok_or_else(invalid)?.len();
     if iw["bundleVariant"] != 2
         || !(1..=u64::from(ACTION_OPAQUE_BYTES_MAX)).contains(&len)
@@ -608,8 +667,18 @@ pub fn rpc_delivery(iw: &Value) -> Result<Vec<Vec<u8>>, DiscoveryError> {
         .collect::<Result<Vec<_>, _>>()?;
     let slices = entries.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let digest = ironwood_pki_protocol::ironwood_delivery_digest_from_entries(len as u32, &slices)?;
-    if iw["ironwood_delivery_digest"] != hex::encode(digest) {
+    let expected_digest = select_rpc_digest(iw)?
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?;
+    if expected_digest != hex::encode(digest) {
         return Err(invalid());
     }
     Ok(entries)
+}
+
+/// Backwards-compatible alias for [`rpc_opaque_payloads`] (accepts both `vOpaquePayloads` and
+/// legacy Ziggura `vDelivery` JSON-RPC fields).
+#[inline]
+pub fn rpc_delivery(iw: &Value) -> Result<Vec<Vec<u8>>, DiscoveryError> {
+    rpc_opaque_payloads(iw)
 }

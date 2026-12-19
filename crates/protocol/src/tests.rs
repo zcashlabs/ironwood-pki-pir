@@ -49,9 +49,12 @@ fn explicit_divisions_and_burn_economics() {
     assert_eq!(div_ceil_u32(24_577, DATA_TABLE_ENTRIES_COUNT_MAX), 2);
     assert_eq!(div_ceil_u32(u32::MAX, DATA_TABLE_ENTRIES_COUNT_MAX), 174_763);
 
-    assert_eq!(zip317_registration_bundle_fee_zat(1), 6_000);
-    assert_eq!(zip317_registration_bundle_fee_zat(8), 48_000);
-    assert_eq!(zip317_delivery_logical_actions(1, DISCOVERY_ACTION_BYTES), 5);
+    // Under the 500-byte fee quantum: 1,088 B, 1,120 B, and 1,188 B all cost 1 + 3 = 4 logical actions (4,000 zat).
+    assert_eq!(zip317_registration_bundle_fee_zat(1), 4_000);
+    assert_eq!(zip317_registration_bundle_fee_zat(8), 32_000);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, KEM_CIPHERTEXT_BYTES), 3);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, DISCOVERY_ACTION_BYTES), 3);
+    assert_eq!(zip317_delivery_logical_actions(1, REGISTRATION_ACTION_BYTES), 3);
 }
 
 #[test]
@@ -339,11 +342,35 @@ fn discovery_action_and_row_codec_positive_and_negative() {
     let hint_a = [0x5eu8; DISCOVERY_HINT_BYTES as usize];
     let action_a = encode_discovery_action(tag_a, &ct_a, &hint_a);
     assert_eq!(action_a.len(), u32_to_usize(DISCOVERY_ACTION_BYTES));
+    // Verify exact kem_ct(0..1088) || tag(1088..1104) || hint(1104..1120) layout.
+    assert_eq!(&action_a[0..1_088], &ct_a);
+    assert_eq!(&action_a[1_088..1_104], tag_a.as_bytes());
+    assert_eq!(&action_a[1_104..1_120], &hint_a);
+
+    // Verify encode_opaque_payload_with_filler places kem_ct first and 32 B metadata trailing.
+    let mut filler = [0u8; 32];
+    filler[0..16].copy_from_slice(tag_a.as_bytes());
+    filler[16..32].copy_from_slice(&hint_a);
+    assert_eq!(encode_opaque_payload_with_filler(&ct_a, &filler), action_a);
+
     let parsed_a = match parse_discovery_action(&action_a) {
         DiscoveryActionOutcome::Valid(p) => p,
         other => panic!("expected Valid discovery action, got {other:?}"),
     };
+    assert_eq!(parsed_a.kem_ciphertext(), &ct_a);
+    assert_eq!(parsed_a.tag(), tag_a);
+    assert_eq!(parsed_a.hint(), &hint_a);
     let entry_a = parsed_a.to_entry(500, 2, 1);
+    assert_eq!(entry_a.opaque_payload(), action_a);
+
+    // Verify DiscoveryEntry wire bytes start with verbatim vOpaquePayloads[i] followed by coords.
+    let wire_a = entry_a.to_bytes();
+    assert_eq!(wire_a.len(), 1_132);
+    assert_eq!(&wire_a[0..1_120], &action_a);
+    assert_eq!(&wire_a[1_120..1_124], &500u32.to_le_bytes());
+    assert_eq!(&wire_a[1_124..1_128], &2u32.to_le_bytes());
+    assert_eq!(&wire_a[1_128..1_132], &1u32.to_le_bytes());
+    assert_eq!(DiscoveryEntry::decode(&wire_a), entry_a);
     let entry_b = DiscoveryEntry {
         tag: tag_b,
         kem_ciphertext: [0x4du8; KEM_CIPHERTEXT_BYTES as usize],
@@ -711,7 +738,7 @@ fn verify_table_zero_padding_positive_and_negative() {
 
 #[test]
 fn nu9_delivery_digest_matches_frozen_zip_test_vectors() {
-    // Frozen test vectors from draft-valargroup-ironwood-delivery-field.md (#Test Vectors).
+    // Frozen test vectors from Opaque Action Payloads for Ironwood (#Test Vectors).
     let entry_ab = [0xabu8];
     let h_ab = delivery_entry_hash(&entry_ab).expect("1-byte entry hash");
     assert_eq!(
@@ -769,10 +796,16 @@ fn nu9_delivery_digest_matches_frozen_zip_test_vectors() {
         Err(ProtocolError::InvalidDeliveryBundle { .. })
     ));
 
-    // ZIP 317 Revision 4 extra logical actions: ceil(deliveryLen / 272) per action.
-    assert_eq!(zip317_delivery_logical_actions(1, 1), 1);
-    assert_eq!(zip317_delivery_logical_actions(1, 1_088), 4);
-    assert_eq!(zip317_delivery_logical_actions(1, 1_188), 5);
-    assert_eq!(zip317_delivery_logical_actions(1, 2_048), 8);
-    assert_eq!(zip317_delivery_logical_actions(8, 1_188), 40);
+    // ZIP 317 Revision 4 extra logical actions: ceil(opaquePayloadLen / 500) per action.
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 1), 1);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 500), 1);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 501), 2);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 1_000), 2);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 1_088), 3);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 1_120), 3);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 1_188), 3);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 1_500), 3);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 1_501), 4);
+    assert_eq!(zip317_opaque_payload_logical_actions(1, 2_048), 5);
+    assert_eq!(zip317_delivery_logical_actions(8, 1_188), 24);
 }

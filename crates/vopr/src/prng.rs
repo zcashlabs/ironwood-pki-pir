@@ -227,8 +227,11 @@ impl VoprPrng {
         self.fill_bytes(&mut kem_ct);
         self.fill_bytes(&mut hint);
         let encoded = encode_discovery_action(tag, &kem_ct, &hint);
+        let ct_len = u32_to_usize(KEM_CIPHERTEXT_BYTES);
+        let tag_end = ct_len + u32_to_usize(DISCOVERY_TAG_BYTES);
         assert!(encoded.len() == u32_to_usize(DISCOVERY_ACTION_BYTES));
-        assert!(encoded[..u32_to_usize(DISCOVERY_TAG_BYTES)] == *tag.as_bytes());
+        assert!(encoded[..ct_len] == kem_ct);
+        assert!(encoded[ct_len..tag_end] == *tag.as_bytes());
         encoded.to_vec()
     }
 

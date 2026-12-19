@@ -20,9 +20,9 @@ The terms "Mainnet" and "Testnet" are to be interpreted as described in
 "canonical rank" ($\mathsf{rank\_index}$), and "short PQ receiver" are to be
 interpreted as defined in the companion ML-KEM-768 Key Registry ZIP
 [^pki-pir]. The terms "payment request URI" and "required parameter" are to be
-interpreted as described in ZIP 321 [^zip-0321]. The term "Ironwood delivery
-bundle" is to be interpreted as described in the draft Ironwood Opaque
-Delivery Field ZIP [^ironwood-delivery].
+interpreted as described in ZIP 321 [^zip-0321]. The terms "opaque payload"
+and "opaque payload bytes" are to be interpreted as described in the draft
+Opaque Action Payloads for Ironwood ZIP [^opaque-payloads].
 
 This document defines the following terms:
 
@@ -37,7 +37,7 @@ Benefactor relay
 
 : An optional, strictly non-custodial third-party service that accepts
   ML-KEM-768 encapsulation keys from prospective recipients, validates them,
-  batches multiple independent keys into dedicated NU9 Ironwood delivery
+  batches multiple independent keys into dedicated NU9 Ironwood opaque-payload
   bundles of `ZKR1` actions, and pays transaction fees from its own funds.
 
 Admission proof
@@ -49,12 +49,14 @@ Admission proof
 
 # Abstract
 
-The companion ML-KEM-768 Key Registry ZIP [^pki-pir] encodes a 4-byte
-$\mathsf{rank\_index}$ inside each 79-byte short PQ receiver so that senders
-can retrieve a recipient's 1,184-byte encapsulation key in a single $O(1)$ PIR
-query. Because $\mathsf{rank\_index}$ is determined by canonical on-chain
-inclusion, a newly created wallet with zero ZEC faces a bootstrapping problem:
-it cannot pay to register its own key, and even a funded wallet cannot display
+Base ML-KEM-768 wallets can ship immediately with zero registry infrastructure
+by publishing the full 1,184-byte encapsulation key directly in full-key hybrid
+addresses or `req-pqek` payment requests. When wallets adopt the optional
+Phase-2 ML-KEM-768 Key Registry ZIP [^pki-pir], each 79-byte short PQ receiver
+encodes a 4-byte $\mathsf{rank\_index}$ so senders can retrieve the recipient's
+encapsulation key in a single $O(1)$ PIR query. Because $\mathsf{rank\_index}$
+is determined by canonical on-chain inclusion, a newly created wallet with zero
+ZEC cannot pay to register its own key, and even a funded wallet cannot display
 a short PQ receiver until its registration confirms.
 
 This ZIP specifies the wallet onboarding mechanisms and optional non-custodial
@@ -322,9 +324,10 @@ When flushing a batch of $1 \le k \le 8$ queued keys, the relay MUST:
    registered on-chain or pending in the mempool.
 2. Sort the remaining distinct keys in ascending lexicographical order of
    $\underline{\mathsf{D}}$.
-3. Construct a dedicated NU9 Ironwood delivery bundle [^ironwood-delivery]
-   with `deliveryLen = 1188` containing exactly $k$ `ZKR1` actions and zero
-   payment discovery actions, funded from the relay's own shielded balance.
+3. Construct a dedicated NU9 Ironwood opaque-payload bundle [^opaque-payloads]
+   with `opaquePayloadLen = 1188` containing exactly $k$ `ZKR1` actions and
+   zero payment discovery actions, funded from the relay's own shielded
+   balance.
 
 ### Reorganization recovery
 
@@ -404,10 +407,12 @@ latency, open public relay deployments are recommended to use:
 
 # Deployment
 
-`req-pqek` payment requests require wallet support for ZIP 321 [^zip-0321] and
-the hybrid note-encryption scheme riding on NU9 Ironwood delivery bundles
-[^ironwood-delivery]. Benefactor relays can be deployed permissionlessly by
-wallet providers, community sponsors, or exchanges once NU9 activates on the
+`req-pqek` payment requests (and direct full-key hybrid addresses) require
+wallet support for ZIP 321 [^zip-0321] and the hybrid note-encryption scheme
+riding on Opaque Action Payloads for Ironwood [^opaque-payloads]; they work at
+outset with zero PKI Registry PIR or relay infrastructure. Benefactor relays
+can be deployed permissionlessly by wallet providers, community sponsors, or
+exchanges once NU9 and optional PKI Registry PIR [^pki-pir] activate on the
 target network.
 
 
@@ -456,6 +461,6 @@ optional Axum `/relay/v1` router is maintained in `crates/relay` of:
 
 [^zip-0324]: [ZIP 324: URI-Encapsulated Payments](zip-0324.rst)
 
-[^ironwood-delivery]: [Draft ZIP: Ironwood Opaque Delivery Field](https://github.com/valargroup/zips/blob/roman/mac/claude/ironwood-delivery-zip/zips/draft-valargroup-ironwood-delivery-field.md)
+[^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/valargroup/zips/blob/roman/mac/claude/ironwood-delivery-zip/zips/draft-valargroup-ironwood-delivery-field.md)
 
 [^pki-pir]: [Draft ZIP: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)

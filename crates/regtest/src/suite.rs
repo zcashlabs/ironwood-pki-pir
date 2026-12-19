@@ -13,8 +13,9 @@ use ironwood_pki_discovery::{
 };
 use ironwood_pki_pir::{HttpTransport, NativeP8Backend, PirError, PkiPirClient};
 use ironwood_pki_protocol::{
-    DiscoveryEntry, DiscoveryTag, KemDerivationScope, ProtocolError, ShortReceiver, channel_tag,
-    discovery_row_index, encode_registration_action,
+    DiscoveryActionOutcome, DiscoveryEntry, DiscoveryTag, KemDerivationScope, ProtocolError,
+    ShortReceiver, channel_tag, discovery_row_index, encode_registration_action,
+    parse_discovery_action, zip317_registration_bundle_fee_zat,
 };
 use ironwood_pki_relay::{
     HttpSubmitRequest, HttpSubmitResponse, PowChallenge, encode_ek_base64url, solve_pow_challenge,
@@ -97,7 +98,10 @@ async fn payment(
         block
             .actions
             .iter()
-            .filter(|a| a.opaque_bytes.starts_with(tag.as_bytes()))
+            .filter(|a| matches!(
+                parse_discovery_action(&a.opaque_bytes),
+                DiscoveryActionOutcome::Valid(payload) if payload.tag() == tag
+            ))
             .count()
             == 1
     );
@@ -188,7 +192,10 @@ async fn registration(
     let tx = &block["tx"][1];
     let entries = rpc_delivery(&tx["ironwood"])?;
     ensure!(entries.len() == 2 && entries.iter().all(|e| e.starts_with(b"ZKR1")));
-    ensure!(tx["vin"] == json!([]) && tx["ironwood"]["valueBalanceZat"] == 12000);
+    ensure!(
+        tx["vin"] == json!([])
+            && tx["ironwood"]["valueBalanceZat"] == zip317_registration_bundle_fee_zat(2)
+    );
     let duplicate = client
         .post(format!("{url}/relay/v1/submit"))
         .json(&request)
@@ -253,16 +260,19 @@ async fn overflow(node: &Node, url: &str, pubs: &mut Publisher, sender: &mut Pur
     let mut used = std::collections::HashSet::new();
     for h in ACTIVATION..=node.tip().await? {
         for action in node.rpc.fetch_block_actions(h).await?.actions {
-            if action.opaque_bytes.len() == 1120 {
-                let tag = DiscoveryTag::from_slice(&action.opaque_bytes[..16])?;
-                used.insert(discovery_row_index(&node.genesis, 0, tag));
+            if let DiscoveryActionOutcome::Valid(payload) =
+                parse_discovery_action(&action.opaque_bytes)
+            {
+                used.insert(discovery_row_index(&node.genesis, 0, payload.tag()));
             }
         }
     }
     // Reserve the random change row too. Only the ten payments can enter the test row.
     let change = dummy()?;
-    let dummy_tag = DiscoveryTag::from_slice(&change[..16])?;
-    used.insert(discovery_row_index(&node.genesis, 0, dummy_tag));
+    let DiscoveryActionOutcome::Valid(change_payload) = parse_discovery_action(&change) else {
+        anyhow::bail!("dummy payment payload must be 1,120 bytes");
+    };
+    used.insert(discovery_row_index(&node.genesis, 0, change_payload.tag()));
     let index = (0..128)
         .find(|i| {
             wallet(secret, node, *i).is_ok_and(|w| {

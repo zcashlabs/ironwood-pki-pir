@@ -237,13 +237,18 @@ impl Wallet {
             .filter(|(j, _)| *j != i)
             .map(|(_, entry)| delivery_entry_hash(entry))
             .collect::<Result<Vec<_>, _>>()?;
-        let entry = encode_discovery_action(e.tag, &e.kem_ciphertext, &e.hint);
+        let entry = e.opaque_payload();
+        let digest_field = iw
+            .get("ironwood_opaque_payloads_digest")
+            .or_else(|| iw.get("ironwood_opaque_payload_digest"))
+            .or_else(|| iw.get("ironwood_delivery_digest"))
+            .context("missing opaque payload digest")?;
         verify_delivery_entry_against_digest(
             1120,
             e.action_index,
             &entry,
             &siblings,
-            &bytes(&iw["ironwood_delivery_digest"])?,
+            &bytes(digest_field)?,
         )?;
         let a = &iw["actions"][i];
         let epk = bytes(&a["ephemeralKey"])?;
