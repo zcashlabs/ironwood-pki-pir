@@ -7,16 +7,16 @@ use ironwood_pki_protocol::{
     ZIP317_MARGINAL_FEE_ZAT, const_assert,
 };
 
-// --- Derived ZIP 317 Rev 4 fee bounds (NU9 per-action `ZKR1`, 6 logical actions/key) ---
+// --- Derived ZIP 317 Rev 4 fee bounds (NU9 per-action `ZKR1`, 4 logical actions/key) ---
 
-/// ZIP 317 Rev 4 conventional fee for 1 `ZKR1` action (`(1 + ceil(1,188 / 272)) * 1,000 = 6,000`).
-pub const SOLO_REGISTRATION_FEE_ZAT: u64 = 6 * ZIP317_MARGINAL_FEE_ZAT;
+/// ZIP 317 Rev 4 conventional fee for 1 `ZKR1` action (`(1 + ceil(1,188 / 500)) * 1,000 = 4,000`).
+pub const SOLO_REGISTRATION_FEE_ZAT: u64 = 4 * ZIP317_MARGINAL_FEE_ZAT;
 
 /// Total opaque bytes across a full 8-action NU9 registration bundle (`8 * 1,188 = 9,504 B`).
 pub const FULL_BATCH_BUNDLE_BYTES: u32 =
     BUNDLE_REGISTRATION_ACTIONS_MAX * REGISTRATION_ACTION_BYTES;
 
-/// ZIP 317 Rev 4 conventional fee for a full 8-action `ZKR1` bundle (`8 * 6,000 = 48,000 zat`).
+/// ZIP 317 Rev 4 conventional fee for a full 8-action `ZKR1` bundle (`8 * 4,000 = 32,000 zat`).
 pub const FULL_BATCH_REGISTRATION_FEE_ZAT: u64 =
     BUNDLE_REGISTRATION_ACTIONS_MAX as u64 * SOLO_REGISTRATION_FEE_ZAT;
 
@@ -63,7 +63,7 @@ pub const RELAY_POW_CHALLENGE_SECONDS: u32 = 600;
 /// Maximum accepted submissions per client identity within a sliding 1-hour window.
 pub const RELAY_CLIENT_SUBMISSIONS_PER_HOUR: u32 = 2;
 
-/// Default operator hourly ZIP 317 fee cap in zatoshis (`0.05 ZEC/hr`, ~833 keys/hr).
+/// Default operator hourly ZIP 317 fee cap in zatoshis (`0.05 ZEC/hr`, ~1,250 keys/hr).
 pub const RELAY_HOURLY_FEE_ZAT_MAX: u64 = 5_000_000;
 
 // --- Sliding window, static table, and wire/URI bounds ---
@@ -75,7 +75,7 @@ pub const HOUR_SECONDS: u32 = 3_600;
 pub const RELAY_CLIENT_TRACKER_SLOTS_MAX: u32 = 4_096;
 
 /// Fixed capacity of the hourly fee ledger ring (exceeds max solo batches per hour).
-pub const RELAY_FEE_LEDGER_SLOTS_MAX: u32 = 1_024;
+pub const RELAY_FEE_LEDGER_SLOTS_MAX: u32 = 2_048;
 
 /// Maximum byte length of a `relay_id` or `network` identifier in PoW challenges.
 pub const RELAY_LABEL_BYTES_MAX: u32 = 64;
@@ -116,10 +116,10 @@ pub const HTTP_CLIENT_ID_DOMAIN: &[u8] = b"zcash/ironwood/relay/v1/client-id\0";
 
 const_assert!(REGISTRATION_ACTION_BYTES == REGISTRATION_HEADER_BYTES + KEY_BYTES);
 const_assert!(REGISTRATION_ACTION_BYTES <= ACTION_OPAQUE_BYTES_MAX);
-const_assert!(SOLO_REGISTRATION_FEE_ZAT == 6_000);
+const_assert!(SOLO_REGISTRATION_FEE_ZAT == 4_000);
 const_assert!(FULL_BATCH_BUNDLE_BYTES == 9_504);
 const_assert!(FULL_BATCH_BUNDLE_BYTES <= BLOCK_OPAQUE_BYTES_MAX);
-const_assert!(FULL_BATCH_REGISTRATION_FEE_ZAT == 48_000);
+const_assert!(FULL_BATCH_REGISTRATION_FEE_ZAT == 32_000);
 const_assert!(
     FULL_BATCH_REGISTRATION_FEE_ZAT
         == BUNDLE_REGISTRATION_ACTIONS_MAX as u64 * SOLO_REGISTRATION_FEE_ZAT

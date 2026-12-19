@@ -1,5 +1,6 @@
-//! Protocol constants, domain separators, and mandatory compile-time bounds for ZIP-XXXX
-//! (aligned with NU9 per-Ironwood-action `opaque_bytes`) and Payment Discovery (`ZKD1`).
+//! Protocol constants, domain separators, and mandatory compile-time bounds for
+//! Ironwood ML-KEM PKI PIR and Payment Discovery PIR aligned with NU9
+//! *Opaque Action Payloads for Ironwood* (`vOpaquePayloads`, `opaquePayloadLen`).
 
 // --- Cryptographic & wire sizes (bytes) ---
 
@@ -51,43 +52,49 @@ pub const REGISTRATION_HEADER_BYTES: u32 = 4;
 pub const REGISTRATION_ACTION_BYTES: u32 = 1_188;
 /// NU9 consensus per-Ironwood-action cap on `opaque_bytes` (room for ML-KEM-1024 + metadata).
 pub const ACTION_OPAQUE_BYTES_MAX: u32 = 2_048;
-/// Alias matching `draft-valargroup-ironwood-delivery-field` `MAX_DELIVERY_LEN`.
-pub const MAX_DELIVERY_LEN: u32 = ACTION_OPAQUE_BYTES_MAX;
+/// Alias matching *Opaque Action Payloads for Ironwood* `MAX_OPAQUE_PAYLOAD_LEN`.
+pub const MAX_OPAQUE_PAYLOAD_LEN: u32 = ACTION_OPAQUE_BYTES_MAX;
+/// Legacy alias matching earlier draft `MAX_DELIVERY_LEN`.
+pub const MAX_DELIVERY_LEN: u32 = MAX_OPAQUE_PAYLOAD_LEN;
 /// ZIP 248 Ironwood `bundleType` identifier.
 pub const IRONWOOD_BUNDLE_TYPE: u32 = 4;
-/// Regtest placeholder `bundleVariant` for the NU9 Ironwood delivery bundle.
+/// Regtest placeholder `bundleVariant` for the NU9 Ironwood opaque-payload bundle.
 pub const IRONWOOD_DELIVERY_VARIANT_REGTEST: u32 = 2;
-/// Regtest placeholder NU9 consensus branch ID from `draft-valargroup-ironwood-delivery-field`.
+/// Regtest placeholder NU9 consensus branch ID from *Opaque Action Payloads for Ironwood*.
 pub const NU9_BRANCH_ID_REGTEST: u32 = 0x3d9f_4c21;
 /// ZIP 218 per-block Ironwood action limit (`OrchardProtocolBlockActionLimit`).
 pub const ZIP218_BLOCK_ACTIONS_MAX: u32 = 330;
-/// Worst-case NU9 delivery bytes per block under ZIP 218 (`330 * 2,048 = 675,840 B`).
-pub const ZIP218_BLOCK_DELIVERY_BYTES_MAX: u32 = ZIP218_BLOCK_ACTIONS_MAX * MAX_DELIVERY_LEN;
-/// ZIP 317 Revision 4 delivery fee chunk size in bytes (matches ZIP 231 memo chunk size).
-pub const ZIP317_DELIVERY_CHUNK_BYTES: u32 = 272;
+/// Worst-case NU9 opaque payload bytes per block under ZIP 218 (`330 * 2,048 = 675,840 B`).
+pub const ZIP218_BLOCK_DELIVERY_BYTES_MAX: u32 = ZIP218_BLOCK_ACTIONS_MAX * MAX_OPAQUE_PAYLOAD_LEN;
+/// ZIP 317 Revision 4 opaque payload fee quantum in bytes (`ceil(opaquePayloadLen / 500)`).
+pub const ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES: u32 = 500;
+/// Legacy alias for `ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES` (`500` bytes).
+pub const ZIP317_DELIVERY_CHUNK_BYTES: u32 = ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES;
 /// ZIP 2009 / ZIP 317 marginal fee per logical action in zatoshis.
 pub const ZIP317_MARGINAL_FEE_ZAT: u64 = 1_000;
-/// BLAKE2b-256 16-byte personalization for hashing one `vDelivery[i]` entry.
+/// BLAKE2b-256 16-byte personalization for hashing one `vOpaquePayloads[i]` entry.
 pub const DELIVERY_ENTRY_HASH_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnDlvEHash";
-/// BLAKE2b-256 16-byte personalization for `ironwood_delivery_digest`.
+/// BLAKE2b-256 16-byte personalization for the bundle opaque payload digest.
 pub const DELIVERY_DIGEST_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnDlvrHash";
 /// Maximum `ZKR1` registration actions batched into one NU9 Ironwood bundle.
 pub const BUNDLE_REGISTRATION_ACTIONS_MAX: u32 = 8;
 /// Optional per-block `ZKR1` cap (`32 KiB/block`: <= 27 keys/blk, <= 41.3 GB/yr @ 25s).
 pub const BLOCK_OPAQUE_BYTES_MAX: u32 = 32_768;
 
-// --- Payment Discovery (prefix-free `deliveryLen = 1,120`) & PIR geometry bounds ---
+// --- Payment Discovery (prefix-free `opaquePayloadLen = 1,120`) & PIR geometry bounds ---
 
 /// Truncated discovery tag length in bytes (`128`-bit tag binding off-chain receiver or channel).
 pub const DISCOVERY_TAG_BYTES: u32 = 16;
-/// Encrypted note/recovery hint length in bytes carried alongside `kem_ct` (`128`-bit hint).
+/// Encrypted note/recovery hint length in bytes carried in trailing discovery metadata (`128`-bit).
 pub const DISCOVERY_HINT_BYTES: u32 = 16;
-/// Exact byte length of one prefix-free discovery entry (`tag(16) || kem_ct(1,088) || hint(16)`).
+/// Total trailing discovery metadata length in bytes (`tag(16) || hint(16)` = `32 B`).
+pub const DISCOVERY_METADATA_BYTES: u32 = DISCOVERY_TAG_BYTES + DISCOVERY_HINT_BYTES;
+/// Exact byte length of one prefix-free discovery opaque payload (`kem_ct(1,088) || tag(16) || hint(16)`).
 pub const DISCOVERY_ACTION_BYTES: u32 = 1_120;
 /// Width of block height, tx index, and action index fields in `DiscoveryEntry` (`u32 LE` each).
 pub const DISCOVERY_COORD_BYTES: u32 = 4;
 /// Fixed PIR discovery entry size in bytes:
-/// `tag(16) || kem_ct(1,088) || hint(16) || height(4) || tx_index(4) || action_index(4)`.
+/// `kem_ct(1,088) || tag(16) || hint(16) || height(4) || tx_index(4) || action_index(4)`.
 pub const DISCOVERY_ENTRY_BYTES: u32 = 1_132;
 /// Maximum discovery entries packed into one 8,192 B row (`7 * 1,132 = 7,924 B`).
 pub const DISCOVERY_ROW_ENTRIES_COUNT_MAX: u32 = 7;
@@ -212,14 +219,16 @@ const_assert!(PUBLICATIONS_RETAINED_COUNT == 2);
 
 // --- Mandatory Payment Discovery compile-time invariants ---
 
+const_assert!(DISCOVERY_METADATA_BYTES == 32);
 const_assert!(
-    DISCOVERY_ACTION_BYTES == DISCOVERY_TAG_BYTES + KEM_CIPHERTEXT_BYTES + DISCOVERY_HINT_BYTES
+    DISCOVERY_ACTION_BYTES == KEM_CIPHERTEXT_BYTES + DISCOVERY_TAG_BYTES + DISCOVERY_HINT_BYTES
 );
+const_assert!(DISCOVERY_ACTION_BYTES == KEM_CIPHERTEXT_BYTES + DISCOVERY_METADATA_BYTES);
 const_assert!(DISCOVERY_ACTION_BYTES <= ACTION_OPAQUE_BYTES_MAX);
 const_assert!(
     DISCOVERY_ENTRY_BYTES
-        == DISCOVERY_TAG_BYTES
-            + KEM_CIPHERTEXT_BYTES
+        == KEM_CIPHERTEXT_BYTES
+            + DISCOVERY_TAG_BYTES
             + DISCOVERY_HINT_BYTES
             + DISCOVERY_COORD_BYTES * 3
 );
@@ -236,9 +245,11 @@ const_assert!(DISCOVERY_OVERFLOW_BYTES_MAX == 11_692_428);
 const_assert!(
     DISCOVERY_SPAN_ENTRIES_HARD_MAX <= TABLE_ROWS_COUNT * DISCOVERY_ROW_ENTRIES_COUNT_MAX
 );
+const_assert!(MAX_OPAQUE_PAYLOAD_LEN == ACTION_OPAQUE_BYTES_MAX);
 const_assert!(MAX_DELIVERY_LEN == ACTION_OPAQUE_BYTES_MAX);
 const_assert!(ZIP218_BLOCK_DELIVERY_BYTES_MAX == 675_840);
-const_assert!(ZIP317_DELIVERY_CHUNK_BYTES == 272);
+const_assert!(ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES == 500);
+const_assert!(ZIP317_DELIVERY_CHUNK_BYTES == 500);
 const_assert!(TABLE_ROWS_COUNT.is_power_of_two());
 
 // --- Additional structural compile-time invariants ---

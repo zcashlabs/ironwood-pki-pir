@@ -426,11 +426,32 @@ impl DiscoveryPirClient {
         epoch_id: u32,
         tag: DiscoveryTag,
     ) -> Result<Vec<DiscoveryEntry>, DiscoveryError> {
+        self.query_with_view(epoch_id, tag, None).await
+    }
+
+    /// Authenticate the exact map used for routing, including after a stale-session retry.
+    pub async fn query_verified_tag(
+        &mut self,
+        epoch_id: u32,
+        tag: DiscoveryTag,
+        tip: u32,
+        anchor: &[u8; 32],
+    ) -> Result<Vec<DiscoveryEntry>, DiscoveryError> {
+        self.query_with_view(epoch_id, tag, Some((tip, anchor)))
+            .await
+    }
+
+    async fn query_with_view(
+        &mut self,
+        epoch_id: u32,
+        tag: DiscoveryTag,
+        trusted: Option<(u32, &[u8; 32])>,
+    ) -> Result<Vec<DiscoveryEntry>, DiscoveryError> {
         const { assert!(CLIENT_STALE_RETRY_MAX == 2) };
         let mut last_err: Option<DiscoveryError> = None;
 
         for attempt in 0..CLIENT_STALE_RETRY_MAX {
-            match self.query_tag_once(epoch_id, tag).await {
+            match self.query_tag_once(epoch_id, tag, trusted).await {
                 Ok(entries) => {
                     assert!(entries.iter().all(|e| e.tag == tag));
                     return Ok(entries);
@@ -454,8 +475,12 @@ impl DiscoveryPirClient {
         &mut self,
         epoch_id: u32,
         tag: DiscoveryTag,
+        trusted: Option<(u32, &[u8; 32])>,
     ) -> Result<Vec<DiscoveryEntry>, DiscoveryError> {
-        let map = self.fetch_map().await?;
+        let map = match trusted {
+            Some((tip, anchor)) => self.fetch_verified_map(tip, anchor).await?,
+            None => self.fetch_map().await?,
+        };
         let epoch_desc = map
             .epoch(epoch_id)
             .ok_or(DiscoveryError::EpochNotFound { epoch_id })?

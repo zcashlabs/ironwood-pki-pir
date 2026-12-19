@@ -1,5 +1,5 @@
-//! NU9 Payment Discovery (`ZKD1`) wire types, tag derivation, row addressing, and `8,192 B`
-//! PIR row codec.
+//! NU9 Payment Discovery wire types, tag derivation, row addressing, and `8,192 B` PIR row codec
+//! riding on *Opaque Action Payloads for Ironwood* (`kem_ct(1,088) || tag(16) || hint(16)`).
 
 use std::fmt;
 
@@ -9,11 +9,11 @@ use sha2::{Digest, Sha256};
 
 use crate::constants::{
     CHANNEL_TAG_DOMAIN, DISCOVERY_ACTION_BYTES, DISCOVERY_COORD_BYTES, DISCOVERY_ENTRY_BYTES,
-    DISCOVERY_HINT_BYTES, DISCOVERY_OVERFLOW_BYTES_MAX, DISCOVERY_PROTOCOL_ID,
-    DISCOVERY_ROW_DOMAIN, DISCOVERY_ROW_ENTRIES_BYTES, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
-    DISCOVERY_ROW_PADDING_BYTES, DISCOVERY_SESSION_ID_DOMAIN, DISCOVERY_SPAN_BLOCKS_MAX,
-    DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET, DISCOVERY_TAG_BYTES,
-    DIVERSIFIER_BYTES, FIRST_CONTACT_TAG_DOMAIN, KEM_CIPHERTEXT_BYTES,
+    DISCOVERY_HINT_BYTES, DISCOVERY_METADATA_BYTES, DISCOVERY_OVERFLOW_BYTES_MAX,
+    DISCOVERY_PROTOCOL_ID, DISCOVERY_ROW_DOMAIN, DISCOVERY_ROW_ENTRIES_BYTES,
+    DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_ROW_PADDING_BYTES, DISCOVERY_SESSION_ID_DOMAIN,
+    DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET,
+    DISCOVERY_TAG_BYTES, DIVERSIFIER_BYTES, FIRST_CONTACT_TAG_DOMAIN, KEM_CIPHERTEXT_BYTES,
     KEM_KEY_DERIVATION_PERSONALIZATION, KEM_ROOT_DERIVATION_PERSONALIZATION,
     KEM_SHARED_SECRET_BYTES, PK_D_BYTES, ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT,
 };
@@ -315,7 +315,8 @@ pub fn discovery_session_id(
     SessionId::from_bytes(digest)
 }
 
-/// Zero-copy borrowed view of a valid `1,120`-byte `ZKD1` action payload.
+/// Zero-copy borrowed view of a valid `1,120`-byte prefix-free discovery opaque payload
+/// (`kem_ct(1,088) || tag(16) || hint(16)`).
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub struct DiscoveryPayloadRef<'a> {
     tag: DiscoveryTag,
@@ -324,19 +325,19 @@ pub struct DiscoveryPayloadRef<'a> {
 }
 
 impl<'a> DiscoveryPayloadRef<'a> {
-    /// Returns the 16-byte discovery tag.
+    /// Returns the 16-byte discovery tag (`payload[1088..1104]`).
     #[inline]
     pub fn tag(&self) -> DiscoveryTag {
         self.tag
     }
 
-    /// Returns the borrowed 1,088-byte ML-KEM-768 ciphertext.
+    /// Returns the borrowed 1,088-byte ML-KEM-768 ciphertext (`payload[0..1088]`).
     #[inline]
     pub fn kem_ciphertext(&self) -> &'a [u8; KEM_CIPHERTEXT_BYTES as usize] {
         self.kem_ciphertext
     }
 
-    /// Returns the borrowed 12-byte encrypted hint.
+    /// Returns the borrowed 16-byte encrypted hint (`payload[1104..1120]`).
     #[inline]
     pub fn hint(&self) -> &'a [u8; DISCOVERY_HINT_BYTES as usize] {
         self.hint
@@ -358,34 +359,35 @@ impl<'a> DiscoveryPayloadRef<'a> {
     }
 }
 
-/// Deterministic outcome of parsing one NU9 Ironwood action's `opaque_bytes` as a prefix-free
-/// `deliveryLen = 1,120` Payment Discovery entry (`tag(16) || kem_ct(1,088) || hint(16)`).
+/// Deterministic outcome of parsing one NU9 Ironwood action's `vOpaquePayloads[i]` as a
+/// prefix-free `opaquePayloadLen = 1,120` Payment Discovery payload
+/// (`kem_ct(1,088) || tag(16) || hint(16)`).
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum DiscoveryActionOutcome<'a> {
-    /// Length != `DISCOVERY_ACTION_BYTES (1,120)` (e.g., `1,188 B` `ZKR1` registration): ignore.
+    /// Length != `DISCOVERY_ACTION_BYTES (1,120)` (e.g., `1,088 B` base ML-KEM or `1,188 B` `ZKR1`): ignore.
     Ignored,
-    /// Prefix-free `1,120`-byte `tag(16) || kem_ct(1,088) || hint(16)` discovery payload.
+    /// Prefix-free `1,120`-byte `kem_ct(1,088) || tag(16) || hint(16)` discovery opaque payload.
     Valid(DiscoveryPayloadRef<'a>),
 }
 
-/// Parses one Ironwood action's `opaque_bytes` as a prefix-free `1,120 B` discovery payload
-/// without allocating.
+/// Parses one Ironwood action's `vOpaquePayloads[i]` as a prefix-free `1,120 B` discovery payload
+/// (`kem_ct(0..1088) || tag(1088..1104) || hint(1104..1120)`) without allocating.
 pub fn parse_discovery_action(opaque_bytes: &[u8]) -> DiscoveryActionOutcome<'_> {
     let expected_len = u32_to_usize(DISCOVERY_ACTION_BYTES);
     if opaque_bytes.len() != expected_len {
         return DiscoveryActionOutcome::Ignored;
     }
 
-    let tag_end = u32_to_usize(DISCOVERY_TAG_BYTES);
-    let ct_end = tag_end + u32_to_usize(KEM_CIPHERTEXT_BYTES);
-    assert!(ct_end + u32_to_usize(DISCOVERY_HINT_BYTES) == expected_len);
+    let ct_end = u32_to_usize(KEM_CIPHERTEXT_BYTES);
+    let tag_end = ct_end + u32_to_usize(DISCOVERY_TAG_BYTES);
+    assert!(tag_end + u32_to_usize(DISCOVERY_HINT_BYTES) == expected_len);
 
-    let mut tag_bytes = [0u8; DISCOVERY_TAG_BYTES as usize];
-    tag_bytes.copy_from_slice(&opaque_bytes[0..tag_end]);
-    let kem_ciphertext: &[u8; KEM_CIPHERTEXT_BYTES as usize] = opaque_bytes[tag_end..ct_end]
+    let kem_ciphertext: &[u8; KEM_CIPHERTEXT_BYTES as usize] = opaque_bytes[0..ct_end]
         .try_into()
         .expect("ciphertext slice equals KEM_CIPHERTEXT_BYTES");
-    let hint: &[u8; DISCOVERY_HINT_BYTES as usize] = opaque_bytes[ct_end..expected_len]
+    let mut tag_bytes = [0u8; DISCOVERY_TAG_BYTES as usize];
+    tag_bytes.copy_from_slice(&opaque_bytes[ct_end..tag_end]);
+    let hint: &[u8; DISCOVERY_HINT_BYTES as usize] = opaque_bytes[tag_end..expected_len]
         .try_into()
         .expect("hint slice equals DISCOVERY_HINT_BYTES");
 
@@ -397,7 +399,7 @@ pub fn parse_discovery_action(opaque_bytes: &[u8]) -> DiscoveryActionOutcome<'_>
     })
 }
 
-/// Encodes a prefix-free discovery action (`tag(16) || kem_ct(1,088) || hint(16)`, `1,120 B`).
+/// Encodes a prefix-free discovery opaque payload (`kem_ct(1,088) || tag(16) || hint(16)`, `1,120 B`).
 pub fn encode_discovery_action(
     tag: DiscoveryTag,
     kem_ciphertext: &[u8; KEM_CIPHERTEXT_BYTES as usize],
@@ -405,33 +407,59 @@ pub fn encode_discovery_action(
 ) -> [u8; DISCOVERY_ACTION_BYTES as usize] {
     let mut out = [0u8; DISCOVERY_ACTION_BYTES as usize];
     encode_discovery_action_into(tag, kem_ciphertext, hint, &mut out);
-    assert!(out[0..u32_to_usize(DISCOVERY_TAG_BYTES)] == *tag.as_bytes());
+    let ct_end = u32_to_usize(KEM_CIPHERTEXT_BYTES);
+    let tag_end = ct_end + u32_to_usize(DISCOVERY_TAG_BYTES);
+    assert!(out[0..ct_end] == *kem_ciphertext);
+    assert!(out[ct_end..tag_end] == *tag.as_bytes());
     assert!(out.len() == u32_to_usize(DISCOVERY_ACTION_BYTES));
     out
 }
 
-/// Encodes a prefix-free discovery action directly into a `1,120`-byte output buffer.
+/// Encodes a prefix-free discovery opaque payload (`kem_ct(1,088) || tag(16) || hint(16)`)
+/// directly into a `1,120`-byte output buffer.
 pub fn encode_discovery_action_into(
     tag: DiscoveryTag,
     kem_ciphertext: &[u8; KEM_CIPHERTEXT_BYTES as usize],
     hint: &[u8; DISCOVERY_HINT_BYTES as usize],
     out: &mut [u8; DISCOVERY_ACTION_BYTES as usize],
 ) {
-    let tag_end = u32_to_usize(DISCOVERY_TAG_BYTES);
-    let ct_end = tag_end + u32_to_usize(KEM_CIPHERTEXT_BYTES);
+    let ct_end = u32_to_usize(KEM_CIPHERTEXT_BYTES);
+    let tag_end = ct_end + u32_to_usize(DISCOVERY_TAG_BYTES);
     let total_len = u32_to_usize(DISCOVERY_ACTION_BYTES);
-    assert!(ct_end + u32_to_usize(DISCOVERY_HINT_BYTES) == total_len);
+    assert!(tag_end + u32_to_usize(DISCOVERY_HINT_BYTES) == total_len);
 
-    out[0..tag_end].copy_from_slice(tag.as_bytes());
-    out[tag_end..ct_end].copy_from_slice(kem_ciphertext);
-    out[ct_end..total_len].copy_from_slice(hint);
+    out[0..ct_end].copy_from_slice(kem_ciphertext);
+    out[ct_end..tag_end].copy_from_slice(tag.as_bytes());
+    out[tag_end..total_len].copy_from_slice(hint);
 
-    assert!(out[0..tag_end] == *tag.as_bytes());
-    assert!(out[ct_end..total_len] == *hint);
+    assert!(out[0..ct_end] == *kem_ciphertext);
+    assert!(out[ct_end..tag_end] == *tag.as_bytes());
+    assert!(out[tag_end..total_len] == *hint);
 }
 
-/// Fixed `1,128`-byte Discovery PIR entry:
-/// `tag(16) || kem_ct(1,088) || hint(12) || height(4) || tx_index(4) || action_index(4)`.
+/// Encodes a `1,120`-byte opaque payload with `kem_ct` at bytes `0..1088` and 32 bytes of
+/// trailing discovery metadata or random filler at bytes `1088..1120` (used for non-PIR
+/// recipients in mixed `1,120`-byte bundles and throwaway dummy outputs).
+pub fn encode_opaque_payload_with_filler(
+    kem_ciphertext: &[u8; KEM_CIPHERTEXT_BYTES as usize],
+    trailing_metadata: &[u8; DISCOVERY_METADATA_BYTES as usize],
+) -> [u8; DISCOVERY_ACTION_BYTES as usize] {
+    let ct_end = u32_to_usize(KEM_CIPHERTEXT_BYTES);
+    let total_len = u32_to_usize(DISCOVERY_ACTION_BYTES);
+    assert!(ct_end + u32_to_usize(DISCOVERY_METADATA_BYTES) == total_len);
+
+    let mut out = [0u8; DISCOVERY_ACTION_BYTES as usize];
+    out[0..ct_end].copy_from_slice(kem_ciphertext);
+    out[ct_end..total_len].copy_from_slice(trailing_metadata);
+
+    assert!(out[0..ct_end] == *kem_ciphertext);
+    assert!(out[ct_end..total_len] == *trailing_metadata);
+    out
+}
+
+/// Fixed `1,132`-byte Discovery PIR entry whose first `1,120` bytes are the verbatim on-chain
+/// `vOpaquePayloads[i]` bytes:
+/// `kem_ct(1,088) || tag(16) || hint(16) || height(4) || tx_index(4) || action_index(4)`.
 #[derive(Clone, Eq, PartialEq)]
 pub struct DiscoveryEntry {
     pub tag: DiscoveryTag,
@@ -443,6 +471,12 @@ pub struct DiscoveryEntry {
 }
 
 impl DiscoveryEntry {
+    /// Returns the verbatim `1,120`-byte `vOpaquePayloads[i]` prefix
+    /// (`kem_ct(1,088) || tag(16) || hint(16)`).
+    pub fn opaque_payload(&self) -> [u8; DISCOVERY_ACTION_BYTES as usize] {
+        encode_discovery_action(self.tag, &self.kem_ciphertext, &self.hint)
+    }
+
     /// Returns `true` iff every field of this entry encodes to zero bytes.
     pub fn is_all_zero(&self) -> bool {
         let zero_meta = self.height == 0 && self.tx_index == 0 && self.action_index == 0;
@@ -454,51 +488,58 @@ impl DiscoveryEntry {
         zero_meta && zero_payload
     }
 
-    /// Encodes this entry into a fixed `1,128`-byte slot buffer.
+    /// Encodes this entry into a fixed `1,132`-byte slot buffer
+    /// (`kem_ct(1,088) || tag(16) || hint(16) || height(4) || tx_index(4) || action_index(4)`).
     pub fn encode_into(&self, out: &mut [u8; DISCOVERY_ENTRY_BYTES as usize]) {
-        let tag_end = u32_to_usize(DISCOVERY_TAG_BYTES);
-        let ct_end = tag_end + u32_to_usize(KEM_CIPHERTEXT_BYTES);
-        let hint_end = ct_end + u32_to_usize(DISCOVERY_HINT_BYTES);
+        let ct_end = u32_to_usize(KEM_CIPHERTEXT_BYTES);
+        let tag_end = ct_end + u32_to_usize(DISCOVERY_TAG_BYTES);
+        let hint_end = tag_end + u32_to_usize(DISCOVERY_HINT_BYTES);
         let coord = u32_to_usize(DISCOVERY_COORD_BYTES);
         let total = u32_to_usize(DISCOVERY_ENTRY_BYTES);
+        assert!(hint_end == u32_to_usize(DISCOVERY_ACTION_BYTES));
         assert!(hint_end + coord * 3 == total);
 
-        out[0..tag_end].copy_from_slice(self.tag.as_bytes());
-        out[tag_end..ct_end].copy_from_slice(&self.kem_ciphertext);
-        out[ct_end..hint_end].copy_from_slice(&self.hint);
+        out[0..ct_end].copy_from_slice(&self.kem_ciphertext);
+        out[ct_end..tag_end].copy_from_slice(self.tag.as_bytes());
+        out[tag_end..hint_end].copy_from_slice(&self.hint);
         out[hint_end..(hint_end + coord)].copy_from_slice(&self.height.to_le_bytes());
         out[(hint_end + coord)..(hint_end + coord * 2)]
             .copy_from_slice(&self.tx_index.to_le_bytes());
         out[(hint_end + coord * 2)..total].copy_from_slice(&self.action_index.to_le_bytes());
 
-        assert!(out[0..tag_end] == *self.tag.as_bytes());
+        assert!(out[0..ct_end] == self.kem_ciphertext);
+        assert!(out[ct_end..tag_end] == *self.tag.as_bytes());
     }
 
-    /// Encodes this entry into an owned `1,128`-byte array.
+    /// Encodes this entry into an owned `1,132`-byte array.
     pub fn to_bytes(&self) -> [u8; DISCOVERY_ENTRY_BYTES as usize] {
         let mut out = [0u8; DISCOVERY_ENTRY_BYTES as usize];
         self.encode_into(&mut out);
+        let ct_end = u32_to_usize(KEM_CIPHERTEXT_BYTES);
+        let tag_end = ct_end + u32_to_usize(DISCOVERY_TAG_BYTES);
         assert!(out.len() == u32_to_usize(DISCOVERY_ENTRY_BYTES));
-        assert!(out[0..u32_to_usize(DISCOVERY_TAG_BYTES)] == *self.tag.as_bytes());
+        assert!(out[0..ct_end] == self.kem_ciphertext);
+        assert!(out[ct_end..tag_end] == *self.tag.as_bytes());
         out
     }
 
-    /// Decodes a `1,128`-byte discovery slot buffer into a `DiscoveryEntry`.
+    /// Decodes a `1,132`-byte discovery slot buffer into a `DiscoveryEntry`.
     pub fn decode(bytes: &[u8; DISCOVERY_ENTRY_BYTES as usize]) -> Self {
-        let tag_end = u32_to_usize(DISCOVERY_TAG_BYTES);
-        let ct_end = tag_end + u32_to_usize(KEM_CIPHERTEXT_BYTES);
-        let hint_end = ct_end + u32_to_usize(DISCOVERY_HINT_BYTES);
+        let ct_end = u32_to_usize(KEM_CIPHERTEXT_BYTES);
+        let tag_end = ct_end + u32_to_usize(DISCOVERY_TAG_BYTES);
+        let hint_end = tag_end + u32_to_usize(DISCOVERY_HINT_BYTES);
         let coord = u32_to_usize(DISCOVERY_COORD_BYTES);
         let total = u32_to_usize(DISCOVERY_ENTRY_BYTES);
         assert!(bytes.len() == total);
+        assert!(hint_end == u32_to_usize(DISCOVERY_ACTION_BYTES));
         assert!(hint_end + coord * 3 == total);
 
-        let mut tag_bytes = [0u8; DISCOVERY_TAG_BYTES as usize];
         let mut kem_ciphertext = [0u8; KEM_CIPHERTEXT_BYTES as usize];
+        let mut tag_bytes = [0u8; DISCOVERY_TAG_BYTES as usize];
         let mut hint = [0u8; DISCOVERY_HINT_BYTES as usize];
-        tag_bytes.copy_from_slice(&bytes[0..tag_end]);
-        kem_ciphertext.copy_from_slice(&bytes[tag_end..ct_end]);
-        hint.copy_from_slice(&bytes[ct_end..hint_end]);
+        kem_ciphertext.copy_from_slice(&bytes[0..ct_end]);
+        tag_bytes.copy_from_slice(&bytes[ct_end..tag_end]);
+        hint.copy_from_slice(&bytes[tag_end..hint_end]);
 
         let height = u32::from_le_bytes(
             bytes[hint_end..(hint_end + coord)]
@@ -540,7 +581,7 @@ impl fmt::Debug for DiscoveryEntry {
 }
 
 /// Encodes `0..=7` non-zero `DiscoveryEntry` items into a canonical `8,192`-byte discovery PIR
-/// row with strict `0x00` padding on unoccupied slots and trailing `296` bytes (`7,896..8,192`).
+/// row with strict `0x00` padding on unoccupied slots and trailing `268` bytes (`7,924..8,192`).
 pub fn encode_discovery_row(
     row_out: &mut [u8; ROW_BYTES as usize],
     entries: &[DiscoveryEntry],
@@ -568,7 +609,7 @@ pub fn encode_discovery_row(
 }
 
 /// Verifies negative-space strict `0x00` padding on one `8,192`-byte discovery row across all
-/// unoccupied slots (`occupied_slots_count..7`) AND trailing `296` bytes (`7,896..8,192`).
+/// unoccupied slots (`occupied_slots_count..7`) AND trailing `268` bytes (`7,924..8,192`).
 pub fn verify_discovery_row_zero_padding(
     row: &[u8; ROW_BYTES as usize],
     occupied_slots_count: u32,
@@ -679,11 +720,11 @@ impl DecodedDiscoveryRow {
 }
 
 /// Decodes a decrypted `8,192`-byte Discovery PIR row, enforcing contiguous slot packing and
-/// strict `0x00` negative-space padding on all unoccupied slots and trailing `296` bytes.
+/// strict `0x00` negative-space padding on all unoccupied slots and trailing `268` bytes.
 pub fn decode_discovery_row(
     row: &[u8; ROW_BYTES as usize],
 ) -> Result<DecodedDiscoveryRow, ProtocolError> {
-    // Always verify mandatory trailing 296-byte pad (`7,896..8,192`) first.
+    // Always verify mandatory trailing 268-byte pad (`7,924..8,192`) first.
     verify_discovery_row_zero_padding(row, DISCOVERY_ROW_ENTRIES_COUNT_MAX)?;
 
     let mut entries: [Option<DiscoveryEntry>; DISCOVERY_ROW_ENTRIES_COUNT_MAX as usize] =
@@ -714,7 +755,7 @@ pub fn decode_discovery_row(
     })
 }
 
-/// Encodes a span's lossless overflow entries into canonical concatenated `1,128`-byte records.
+/// Encodes a span's lossless overflow entries into canonical concatenated `1,132`-byte records.
 pub fn encode_discovery_overflow(entries: &[DiscoveryEntry]) -> Vec<u8> {
     let max_entries = u32_to_usize(DISCOVERY_SPAN_ENTRIES_HARD_MAX);
     assert!(entries.len() <= max_entries);
@@ -732,7 +773,7 @@ pub fn encode_discovery_overflow(entries: &[DiscoveryEntry]) -> Vec<u8> {
     out
 }
 
-/// Decodes and validates a span's lossless public overflow payload (`expected_count * 1,128` B),
+/// Decodes and validates a span's lossless public overflow payload (`expected_count * 1,132` B),
 /// verifying exact length, non-zero entries, inclusive `[start_height, end_height]` bounds, and
 /// strict canonical chain order `(height, tx_index, action_index)`.
 pub fn decode_discovery_overflow(

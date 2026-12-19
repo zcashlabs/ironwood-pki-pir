@@ -655,7 +655,7 @@ impl HourlyFeeLedger {
         };
         let records = vec![empty; cap].into_boxed_slice();
         assert!(records.len() == cap);
-        const { assert!(RELAY_FEE_LEDGER_SLOTS_MAX == 1_024) };
+        const { assert!(RELAY_FEE_LEDGER_SLOTS_MAX == 2_048) };
         Self {
             records,
             next_index: 0,

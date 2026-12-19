@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use ironwood_pki_pir::{MockPirBackend, PirError, QueryHost, QueryHostConfig};
 use ironwood_pki_protocol::{
-    DATA_ROW_ENTRIES_COUNT_MAX, DATA_TABLE_ENTRIES_COUNT_MAX, EncapsulationKey,
-    FINALITY_DEPTH_BLOCKS, MUTABLE_TABLES_DIFF_MAX, MapDocument, PUBLISH_INTERVAL_BLOCKS,
-    REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES, RegistrationActionOutcome, SessionId, TableState,
-    const_assert, div_ceil_u32, encode_registration_action, is_publish_tick,
-    parse_registration_action, u32_to_usize, usize_to_u32, verify_table_zero_padding,
+    BLOCK_OPAQUE_BYTES_MAX, DATA_ROW_ENTRIES_COUNT_MAX, DATA_TABLE_ENTRIES_COUNT_MAX,
+    EncapsulationKey, FINALITY_DEPTH_BLOCKS, MUTABLE_TABLES_DIFF_MAX, MapDocument,
+    PUBLISH_INTERVAL_BLOCKS, REGISTRATION_ACTION_BYTES, REPLAY_BLOCKS_PER_TICK_MAX, ROW_BYTES,
+    RegistrationActionOutcome, SessionId, TableState, const_assert, div_ceil_u32,
+    encode_registration_action, is_publish_tick, parse_registration_action, u32_to_usize,
+    usize_to_u32, verify_table_zero_padding,
 };
 use ironwood_pki_state::{
     BLOCK_VALID_KEYS_MAX, BlockAction, RegistryConfig, RegistryStateMachine, ReplayBlock,
@@ -25,6 +26,11 @@ use crate::oracle::{OracleSnapshot, PkiGenesisOracle};
 use crate::prng::{
     BlockGenProfile, SimAction, SimBlock, VoprPrng, deterministic_block_hash,
     generate_pki_sim_block,
+};
+use crate::shrink::{SimTraceAction, probe_pki_non_mutation};
+use crate::swarm::{
+    ALL_MALFORMED_PROBES, SwarmProfile, SwarmWeights, next_boundary_invalid_modulus_zkr1,
+    next_boundary_malformed_length_zkr1,
 };
 
 const_assert!(DATA_ROW_ENTRIES_COUNT_MAX == 6);
@@ -47,6 +53,8 @@ pub struct PkiVoprConfig {
     pub inject_reorgs: bool,
     pub inject_crashes: bool,
     pub verify_oracle_hashes_every_tick: bool,
+    pub swarm_profile: Option<SwarmProfile>,
+    pub record_trace: bool,
 }
 
 impl PkiVoprConfig {
@@ -63,6 +71,8 @@ impl PkiVoprConfig {
             inject_reorgs: true,
             inject_crashes: true,
             verify_oracle_hashes_every_tick: true,
+            swarm_profile: None,
+            record_trace: false,
         }
     }
 
@@ -80,7 +90,40 @@ impl PkiVoprConfig {
             inject_reorgs: true,
             inject_crashes: true,
             verify_oracle_hashes_every_tick: false,
+            swarm_profile: Some(SwarmProfile::BoundaryCliff),
+            record_trace: false,
         }
+    }
+
+    /// Returns a Swarm Testing configuration whose extreme `SwarmProfile` is deterministically
+    /// derived from the 64-bit `seed`.
+    pub fn swarm(seed: u64, blocks_count: u32) -> Self {
+        let profile = SwarmProfile::from_seed(seed);
+        Self::with_swarm_profile(seed, blocks_count, profile)
+    }
+
+    /// Returns a Swarm Testing configuration pinned to an explicit `SwarmProfile`.
+    pub fn with_swarm_profile(seed: u64, blocks_count: u32, profile: SwarmProfile) -> Self {
+        assert!(blocks_count >= PUBLISH_INTERVAL_BLOCKS);
+        const { assert!(PUBLISH_INTERVAL_BLOCKS == 4) };
+        Self {
+            seed,
+            blocks_count,
+            data_tables_capacity_max: 2,
+            activation_height: 100,
+            fast_fill_mode: false,
+            inject_reorgs: true,
+            inject_crashes: true,
+            verify_oracle_hashes_every_tick: false,
+            swarm_profile: Some(profile),
+            record_trace: false,
+        }
+    }
+
+    /// Enables or disables deterministic `SimTraceAction` recording for replay/shrinking.
+    pub fn with_trace_recording(mut self, record: bool) -> Self {
+        self.record_trace = record;
+        self
     }
 }
 
@@ -88,6 +131,7 @@ impl PkiVoprConfig {
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub struct PkiVoprSummary {
     pub seed: u64,
+    pub swarm_profile: SwarmProfile,
     pub final_height: u32,
     pub final_entries_count: u32,
     pub final_tables_count: u32,
@@ -99,6 +143,9 @@ pub struct PkiVoprSummary {
     pub slot_boundary_crossed: bool,
     pub table_boundary_crossed: bool,
     pub final_table_observed: bool,
+    pub duplicate_promotions_verified: u32,
+    pub malformed_probes_verified: u32,
+    pub boundary_cliffs_exercised: u32,
 }
 
 struct PublisherNode {
@@ -132,12 +179,15 @@ impl PublisherNode {
 
 struct PkiSimDriver {
     cfg: PkiVoprConfig,
+    weights: SwarmWeights,
     genesis_hash: [u8; 32],
     prng: VoprPrng,
     oracle: PkiGenesisOracle,
     pub_a: PublisherNode,
     pub_b: PublisherNode,
     known_keys: Vec<EncapsulationKey>,
+    contested_keys: Vec<EncapsulationKey>,
+    recorded_trace: Vec<SimTraceAction>,
     final_anchors: BTreeMap<u32, ([u8; 32], SessionId)>,
     fork_id: u32,
     ticks_verified: u32,
@@ -147,12 +197,30 @@ struct PkiSimDriver {
     crashes_recovered: u32,
     slot_boundary_crossed: bool,
     table_boundary_crossed: bool,
+    duplicate_promotions_verified: u32,
+    malformed_probes_verified: u32,
+    boundary_cliffs_exercised: u32,
 }
 
 /// Runs the single-threaded 64-bit-seed deterministic PIR-VOPR simulator end-to-end.
 pub fn run_pki_vopr(cfg: PkiVoprConfig) -> PkiVoprSummary {
+    let (summary, _trace) = run_pki_vopr_internal(cfg);
+    summary
+}
+
+/// Runs the single-threaded 64-bit-seed deterministic PIR-VOPR simulator and returns both
+/// the summary metrics and the recorded `Vec<SimTraceAction>` for replay or shrinking.
+pub fn run_pki_vopr_recorded(mut cfg: PkiVoprConfig) -> (PkiVoprSummary, Vec<SimTraceAction>) {
+    cfg.record_trace = true;
+    run_pki_vopr_internal(cfg)
+}
+
+fn run_pki_vopr_internal(cfg: PkiVoprConfig) -> (PkiVoprSummary, Vec<SimTraceAction>) {
     assert!(cfg.blocks_count >= PUBLISH_INTERVAL_BLOCKS);
     assert!(cfg.data_tables_capacity_max >= 1);
+
+    let active_profile = cfg.swarm_profile.unwrap_or(SwarmProfile::Balanced);
+    let weights = SwarmWeights::for_seed(cfg.seed, active_profile);
 
     let mut prng = VoprPrng::new(cfg.seed);
     let genesis_hash = prng.next_bytes32();
@@ -172,14 +240,25 @@ pub fn run_pki_vopr(cfg: PkiVoprConfig) -> PkiVoprSummary {
         seed_b,
     );
 
+    let mut contested_keys = Vec::new();
+    if cfg.swarm_profile.is_some() {
+        let mut pool_prng = VoprPrng::new(cfg.seed ^ 0x4455_5045_504f_4f4c);
+        for _ in 0..weights.duplicate_pool_size {
+            contested_keys.push(pool_prng.next_valid_ek());
+        }
+    }
+
     let mut driver = PkiSimDriver {
         cfg,
+        weights,
         genesis_hash,
         prng,
         oracle,
         pub_a,
         pub_b,
         known_keys: Vec::new(),
+        contested_keys,
+        recorded_trace: Vec::new(),
         final_anchors: BTreeMap::new(),
         fork_id: 0,
         ticks_verified: 0,
@@ -189,10 +268,13 @@ pub fn run_pki_vopr(cfg: PkiVoprConfig) -> PkiVoprSummary {
         crashes_recovered: 0,
         slot_boundary_crossed: false,
         table_boundary_crossed: false,
+        duplicate_promotions_verified: 0,
+        malformed_probes_verified: 0,
+        boundary_cliffs_exercised: 0,
     };
 
     driver.execute_all_blocks();
-    driver.into_summary()
+    driver.into_summary_and_trace()
 }
 
 impl PkiSimDriver {
@@ -214,8 +296,10 @@ impl PkiSimDriver {
             self.record_boundary_crossings(prev_entries);
 
             if is_publish_tick(height, self.cfg.activation_height) {
-                self.verify_publish_tick(height, false);
+                let is_last_block = offset + 1 == self.cfg.blocks_count;
+                self.verify_publish_tick(height, is_last_block);
             }
+            self.maybe_inject_malformed_probe(offset);
             self.maybe_inject_reorg(height, offset);
             self.maybe_inject_crash(height, offset);
             offset += 1;
@@ -277,22 +361,254 @@ impl PkiSimDriver {
         let cap_entries = self.cfg.data_tables_capacity_max * DATA_TABLE_ENTRIES_COUNT_MAX;
         assert!(prev_entries <= cap_entries);
 
-        let profile = if self.cfg.fast_fill_mode {
-            fast_fill_block_profile(self.fork_id, height, prev_entries, cap_entries)
-        } else {
-            let max_room = (cap_entries - prev_entries).min(BLOCK_VALID_KEYS_MAX);
-            let target_max = max_room.min(if self.prng.chance(1, 5) { 27 } else { 8 });
-            BlockGenProfile {
-                fork_id: self.fork_id,
-                target_valid_keys_min: 0,
-                target_valid_keys_max: target_max,
-                inject_faults: true,
-            }
+        if self.cfg.fast_fill_mode {
+            let profile = fast_fill_block_profile(self.fork_id, height, prev_entries, cap_entries);
+            return generate_pki_sim_block(&mut self.prng, height, profile, &mut self.known_keys);
+        }
+
+        if let Some(swarm) = self.cfg.swarm_profile {
+            return self.generate_swarm_block(swarm, height, prev_entries, cap_entries);
+        }
+
+        let max_room = (cap_entries - prev_entries).min(BLOCK_VALID_KEYS_MAX);
+        let target_max = max_room.min(if self.prng.chance(1, 5) { 27 } else { 8 });
+        let profile = BlockGenProfile {
+            fork_id: self.fork_id,
+            target_valid_keys_min: 0,
+            target_valid_keys_max: target_max,
+            inject_faults: true,
         };
         generate_pki_sim_block(&mut self.prng, height, profile, &mut self.known_keys)
     }
 
+    fn generate_swarm_block(
+        &mut self,
+        swarm: SwarmProfile,
+        height: u32,
+        prev_entries: u32,
+        cap_entries: u32,
+    ) -> SimBlock {
+        assert!(prev_entries <= cap_entries);
+        let max_room = (cap_entries - prev_entries).min(BLOCK_VALID_KEYS_MAX);
+        let block = match swarm {
+            SwarmProfile::DuplicatePromotion => {
+                self.build_duplicate_promotion_block(height, max_room)
+            }
+            SwarmProfile::MalformedFlood => self.build_malformed_flood_block(height, max_room),
+            SwarmProfile::BoundaryCliff => {
+                self.build_boundary_cliff_block(height, prev_entries, max_room)
+            }
+            SwarmProfile::DiscoveryOverflowCollision => {
+                self.build_cross_protocol_zkd1_flood_block(height, max_room)
+            }
+            SwarmProfile::ReorgStorm | SwarmProfile::Balanced => {
+                self.build_storm_or_balanced_block(height, max_room)
+            }
+        };
+        assert!(block.height == height);
+        block
+    }
+
+    fn build_boundary_cliff_block(
+        &mut self,
+        height: u32,
+        prev_entries: u32,
+        max_room: u32,
+    ) -> SimBlock {
+        assert!(max_room <= BLOCK_VALID_KEYS_MAX);
+        // Step precisely onto row boundaries (5 -> 6 -> 7, 11 -> 12 -> 13) and table cliffs.
+        let row_rem = DATA_ROW_ENTRIES_COUNT_MAX - (prev_entries % DATA_ROW_ENTRIES_COUNT_MAX);
+        let exact_keys = if row_rem <= 2 {
+            1
+        } else if prev_entries < DATA_ROW_ENTRIES_COUNT_MAX {
+            (DATA_ROW_ENTRIES_COUNT_MAX - 1)
+                .saturating_sub(prev_entries)
+                .max(1)
+        } else {
+            self.prng.next_u32_range(1, max_room.min(6))
+        };
+        let keys = exact_keys.min(max_room);
+        assert!(keys <= max_room);
+        let profile = BlockGenProfile {
+            fork_id: self.fork_id,
+            target_valid_keys_min: keys,
+            target_valid_keys_max: keys,
+            inject_faults: true,
+        };
+        generate_pki_sim_block(&mut self.prng, height, profile, &mut self.known_keys)
+    }
+
+    fn build_storm_or_balanced_block(&mut self, height: u32, max_room: u32) -> SimBlock {
+        assert!(max_room <= BLOCK_VALID_KEYS_MAX);
+        let target_max = max_room.min(if self.prng.chance(1, 4) { 12 } else { 5 });
+        let mut block = generate_pki_sim_block(
+            &mut self.prng,
+            height,
+            BlockGenProfile {
+                fork_id: self.fork_id,
+                target_valid_keys_min: 1.min(target_max),
+                target_valid_keys_max: target_max,
+                inject_faults: true,
+            },
+            &mut self.known_keys,
+        );
+        if !self.contested_keys.is_empty()
+            && self.prng.next_u32_below(100) < self.weights.duplicate_promotion_pct
+        {
+            let used: u32 = block
+                .actions
+                .iter()
+                .map(|a| usize_to_u32(a.opaque_bytes.len()).expect("len fits"))
+                .sum();
+            if used + REGISTRATION_ACTION_BYTES <= BLOCK_OPAQUE_BYTES_MAX {
+                let c_idx = self
+                    .prng
+                    .next_u32_below(usize_to_u32(self.contested_keys.len()).expect("len fits"));
+                let ek = self.contested_keys[u32_to_usize(c_idx)].clone();
+                let next_tx = block.actions.last().map_or(1, |a| a.tx_index + 1);
+                block.actions.push(SimAction {
+                    tx_index: next_tx,
+                    action_index: 0,
+                    opaque_bytes: encode_registration_action(&ek).to_vec(),
+                });
+            }
+        }
+        assert!(block.height == height);
+        block
+    }
+
+    fn build_duplicate_promotion_block(&mut self, height: u32, max_room: u32) -> SimBlock {
+        assert!(!self.contested_keys.is_empty());
+        let mut actions = Vec::new();
+        let mut used_bytes: u32 = 0;
+        let count = self.prng.next_u32_range(2, 6).min(max_room.max(2));
+        for tx_index in 1..=count {
+            if used_bytes + REGISTRATION_ACTION_BYTES > BLOCK_OPAQUE_BYTES_MAX {
+                break;
+            }
+            let ek = if self.prng.next_u32_below(100) < self.weights.duplicate_promotion_pct {
+                let idx = self
+                    .prng
+                    .next_u32_below(usize_to_u32(self.contested_keys.len()).expect("len fits"));
+                self.contested_keys[u32_to_usize(idx)].clone()
+            } else {
+                let fresh = self.prng.next_valid_ek();
+                if self.known_keys.len() < 4_096 {
+                    self.known_keys.push(fresh.clone());
+                }
+                fresh
+            };
+            let payload = encode_registration_action(&ek).to_vec();
+            used_bytes += REGISTRATION_ACTION_BYTES;
+            actions.push(SimAction {
+                tx_index,
+                action_index: 0,
+                opaque_bytes: payload,
+            });
+        }
+        assert!(used_bytes <= BLOCK_OPAQUE_BYTES_MAX);
+        SimBlock {
+            height,
+            block_hash: deterministic_block_hash(self.cfg.seed, self.fork_id, height),
+            actions,
+        }
+    }
+
+    fn build_malformed_flood_block(&mut self, height: u32, max_room: u32) -> SimBlock {
+        let mut actions = Vec::new();
+        let mut used_bytes: u32 = 0;
+        let mut tx_index: u32 = 1;
+
+        // Every 3rd block is a pure-malformed burst (0 valid keys) to assert strict non-mutation
+        // of entries_count and running_hash across a full block of bad inputs.
+        let include_valid = !height.is_multiple_of(3) && max_room >= 1;
+        if include_valid {
+            let valid_count = self.prng.next_u32_range(1, 2.min(max_room));
+            for _ in 0..valid_count {
+                let ek = self.prng.next_valid_ek();
+                let payload = encode_registration_action(&ek).to_vec();
+                used_bytes += REGISTRATION_ACTION_BYTES;
+                actions.push(SimAction {
+                    tx_index,
+                    action_index: 0,
+                    opaque_bytes: payload,
+                });
+                tx_index += 1;
+            }
+        }
+
+        for _ in 0..self.weights.malformed_burst_len {
+            let payload = match self.prng.next_u32_below(4) {
+                0 => next_boundary_invalid_modulus_zkr1(&mut self.prng),
+                1 => next_boundary_malformed_length_zkr1(&mut self.prng),
+                2 => {
+                    let tag = self.prng.next_discovery_tag();
+                    self.prng.next_valid_zkd1_action(tag)
+                }
+                _ => self.prng.next_ignored_action(),
+            };
+            let len = usize_to_u32(payload.len()).expect("len fits");
+            if used_bytes + len > BLOCK_OPAQUE_BYTES_MAX {
+                break;
+            }
+            used_bytes += len;
+            actions.push(SimAction {
+                tx_index,
+                action_index: 0,
+                opaque_bytes: payload,
+            });
+            tx_index += 1;
+        }
+        assert!(used_bytes <= BLOCK_OPAQUE_BYTES_MAX);
+        SimBlock {
+            height,
+            block_hash: deterministic_block_hash(self.cfg.seed, self.fork_id, height),
+            actions,
+        }
+    }
+
+    fn build_cross_protocol_zkd1_flood_block(&mut self, height: u32, max_room: u32) -> SimBlock {
+        let mut actions = Vec::new();
+        let mut used_bytes: u32 = 0;
+        let mut tx_index: u32 = 1;
+
+        let valid_keys = self.prng.next_u32_range(1.min(max_room), 3.min(max_room));
+        for _ in 0..valid_keys {
+            let ek = self.prng.next_valid_ek();
+            used_bytes += REGISTRATION_ACTION_BYTES;
+            actions.push(SimAction {
+                tx_index,
+                action_index: 0,
+                opaque_bytes: encode_registration_action(&ek).to_vec(),
+            });
+            tx_index += 1;
+        }
+        let hot_tag = self.prng.next_discovery_tag();
+        for _ in 0..20 {
+            let payload = self.prng.next_valid_zkd1_action(hot_tag);
+            let len = usize_to_u32(payload.len()).expect("len fits");
+            if used_bytes + len > BLOCK_OPAQUE_BYTES_MAX {
+                break;
+            }
+            used_bytes += len;
+            actions.push(SimAction {
+                tx_index,
+                action_index: 0,
+                opaque_bytes: payload,
+            });
+            tx_index += 1;
+        }
+        assert!(used_bytes <= BLOCK_OPAQUE_BYTES_MAX);
+        SimBlock {
+            height,
+            block_hash: deterministic_block_hash(self.cfg.seed, self.fork_id, height),
+            actions,
+        }
+    }
+
     fn ingest_canonical_block(&mut self, block: SimBlock) {
+        let pre_entries = self.pub_a.state.total_entries_count();
+        let pre_running = self.pub_a.state.running_hash();
         let actions = block.as_block_actions();
         let out_a = self
             .pub_a
@@ -310,6 +626,21 @@ impl PkiSimDriver {
             self.cfg.seed,
             block.height
         );
+        if out_a.accepted_entries_count == 0 {
+            assert!(
+                self.pub_a.state.total_entries_count() == pre_entries
+                    && self.pub_a.state.running_hash() == pre_running,
+                "seed={} height={} malformed/empty block mutated registry state",
+                self.cfg.seed,
+                block.height
+            );
+        }
+        if self.cfg.record_trace {
+            self.recorded_trace.push(SimTraceAction::IngestBlock {
+                fork_id: self.fork_id,
+                actions: block.actions.clone(),
+            });
+        }
         self.oracle.push_block(block);
         assert!(self.pub_a.state.total_entries_count() == self.pub_b.state.total_entries_count());
     }
@@ -319,9 +650,17 @@ impl PkiSimDriver {
         assert!(now >= prev_entries);
         if prev_entries < DATA_ROW_ENTRIES_COUNT_MAX && now >= DATA_ROW_ENTRIES_COUNT_MAX {
             self.slot_boundary_crossed = true;
+            self.boundary_cliffs_exercised += 1;
         }
         if prev_entries < DATA_TABLE_ENTRIES_COUNT_MAX && now >= DATA_TABLE_ENTRIES_COUNT_MAX {
             self.table_boundary_crossed = true;
+            self.boundary_cliffs_exercised += 1;
+        }
+        if prev_entries > 0
+            && (prev_entries % DATA_ROW_ENTRIES_COUNT_MAX == DATA_ROW_ENTRIES_COUNT_MAX - 1)
+            && now > prev_entries
+        {
+            self.boundary_cliffs_exercised += 1;
         }
         assert!(self.pub_a.state.total_entries_count() == now);
     }
@@ -368,18 +707,24 @@ impl PkiSimDriver {
         self.verify_mutable_tables_bound(&snap_a, height);
 
         let offset = height - self.cfg.activation_height;
+        let is_swarm_fast = self.cfg.swarm_profile.is_some() && !self.cfg.fast_fill_mode;
         let run_oracle = force_full_oracle_hash
             || self.cfg.verify_oracle_hashes_every_tick
+            || is_swarm_fast
             || snap_a.dirty_tables_count > 0
             || offset <= 16
             || (896..=964).contains(&offset)
             || offset >= 1_900;
         let check_full_hashes = force_full_oracle_hash
             || self.cfg.verify_oracle_hashes_every_tick
-            || snap_a.dirty_tables_count > 0
+            || (!is_swarm_fast && snap_a.dirty_tables_count > 0)
+            || (is_swarm_fast && offset.is_multiple_of(32))
             || offset >= 1_908;
         if run_oracle {
             self.verify_against_oracle(&map_a, &snap_a, check_full_hashes);
+        }
+        if self.cfg.record_trace {
+            self.recorded_trace.push(SimTraceAction::PublishTick);
         }
         self.verify_final_table_immutability(&map_a);
         self.ticks_verified += 1;
@@ -547,6 +892,46 @@ impl PkiSimDriver {
         assert!(self.final_anchors.len() <= map.tables.len());
     }
 
+    fn maybe_inject_malformed_probe(&mut self, offset: u32) {
+        assert!(offset < self.cfg.blocks_count);
+        let Some(swarm) = self.cfg.swarm_profile else {
+            return;
+        };
+        let trigger = match swarm {
+            SwarmProfile::MalformedFlood => {
+                self.prng.chance(
+                    self.weights.reject_probe_chance_num,
+                    self.weights.reject_probe_chance_den,
+                ) || offset.is_multiple_of(5)
+            }
+            SwarmProfile::BoundaryCliff => offset.is_multiple_of(8),
+            _ => self.prng.chance(
+                self.weights.reject_probe_chance_num,
+                self.weights.reject_probe_chance_den,
+            ),
+        };
+        if !trigger {
+            return;
+        }
+        let idx = self
+            .prng
+            .next_u32_below(usize_to_u32(ALL_MALFORMED_PROBES.len()).expect("len fits"));
+        let kind = ALL_MALFORMED_PROBES[u32_to_usize(idx)];
+        let ok_a = probe_pki_non_mutation(&mut self.pub_a.state, kind, self.cfg.activation_height);
+        let ok_b = probe_pki_non_mutation(&mut self.pub_b.state, kind, self.cfg.activation_height);
+        assert!(
+            ok_a && ok_b,
+            "seed={} offset={} malformed probe {:?} mutated PKI state or was not rejected!",
+            self.cfg.seed,
+            offset,
+            kind
+        );
+        if self.cfg.record_trace {
+            self.recorded_trace.push(SimTraceAction::MalformedProbe(kind));
+        }
+        self.malformed_probes_verified += 1;
+    }
+
     fn maybe_inject_reorg(&mut self, height: u32, offset: u32) {
         assert!(height == self.cfg.activation_height + offset);
         assert!(offset < self.cfg.blocks_count);
@@ -556,10 +941,7 @@ impl PkiSimDriver {
         let planned_depth = planned_reorg_depth(offset, self.cfg.fast_fill_mode);
         let depth = match planned_depth {
             Some(d) => Some(d),
-            None if !self.cfg.fast_fill_mode && self.prng.chance(1, 14) => {
-                let max_d = offset.min(FINALITY_DEPTH_BLOCKS);
-                Some(self.prng.next_u32_range(1, max_d))
-            }
+            None if !self.cfg.fast_fill_mode => self.pick_swarm_reorg_depth(offset),
             None => None,
         };
         if let Some(d) = depth
@@ -570,15 +952,64 @@ impl PkiSimDriver {
         }
         if offset == FINALITY_DEPTH_BLOCKS + 4 {
             self.assert_overdeep_reorg_rejected(height);
+            self.boundary_cliffs_exercised += 1;
         }
     }
 
+    fn pick_swarm_reorg_depth(&mut self, offset: u32) -> Option<u32> {
+        let max_d = offset.min(FINALITY_DEPTH_BLOCKS);
+        assert!(max_d >= 1);
+        let Some(swarm) = self.cfg.swarm_profile else {
+            return if self.prng.chance(1, 14) {
+                Some(self.prng.next_u32_range(1, max_d))
+            } else {
+                None
+            };
+        };
+        if !self
+            .prng
+            .chance(self.weights.reorg_chance_num, self.weights.reorg_chance_den)
+        {
+            return None;
+        }
+        let depth = match swarm {
+            SwarmProfile::ReorgStorm => {
+                if self.prng.chance(1, 3) {
+                    max_d
+                } else if self.prng.chance(1, 2) {
+                    self.prng.next_u32_range(1, max_d.min(6))
+                } else {
+                    self.prng.next_u32_range(1, max_d)
+                }
+            }
+            SwarmProfile::DuplicatePromotion => {
+                // Mix shallow (2..=8) and full-offset rollbacks so contested keys both survive
+                // at h_common AND get evicted + promoted at shifted heights on competing forks.
+                if self.prng.chance(2, 3) {
+                    self.prng.next_u32_range(1, max_d.min(10))
+                } else {
+                    max_d
+                }
+            }
+            SwarmProfile::BoundaryCliff => {
+                // Bias directly to depth 1, 2, max_d - 1, max_d (including 999 / 1,000 cliffs).
+                match self.prng.next_u32_below(4) {
+                    0 => 1,
+                    1 => 2.min(max_d),
+                    2 => max_d.saturating_sub(1).max(1),
+                    _ => max_d,
+                }
+            }
+            _ => self.prng.next_u32_range(1, max_d),
+        };
+        Some(depth.clamp(1, max_d))
+    }
+
     fn execute_reorg(&mut self, tip_height: u32, depth: u32) {
-        let seed = self.cfg.seed;
         assert!(depth >= 1);
         assert!(depth <= FINALITY_DEPTH_BLOCKS);
         let h_common = tip_height - depth;
-
+        let pre_reorg_contested = self.snapshot_contested_ranks_and_heights();
         let surviving_key = first_valid_key_in_block(
             self.oracle.blocks(),
             h_common,
@@ -590,6 +1021,37 @@ impl PkiSimDriver {
             self.cfg.activation_height,
         );
 
+        self.rollback_both_publishers(h_common, depth);
+        self.oracle.truncate_to(h_common);
+        let oracle_after = self.oracle.recompute();
+        assert!(
+            self.pub_a.state.total_entries_count() == oracle_after.total_entries_count(),
+            "seed={} depth={depth} h_common inclusive count mismatch",
+            self.cfg.seed
+        );
+        assert!(
+            self.pub_a.state.running_hash() == oracle_after.running_hash,
+            "seed={} depth={depth} running_hash restoration mismatch",
+            self.cfg.seed
+        );
+        self.assert_reorg_key_membership(
+            surviving_key.as_ref(),
+            evicted_key.as_ref(),
+            &oracle_after,
+        );
+        self.verify_contested_ranks_and_reg_heights(&oracle_after);
+
+        let replacement_blocks =
+            self.replay_replacement_fork(h_common, tip_height, evicted_key, surviving_key);
+        let oracle_post_replay = self.oracle.recompute();
+        self.verify_contested_ranks_and_reg_heights(&oracle_post_replay);
+        self.count_verified_duplicate_promotions(&pre_reorg_contested, &oracle_post_replay);
+        self.record_reorg_trace_and_metrics(depth, replacement_blocks);
+    }
+
+    fn rollback_both_publishers(&mut self, h_common: u32, depth: u32) {
+        let seed = self.cfg.seed;
+        assert!(depth >= 1);
         let out_a = self
             .pub_a
             .state
@@ -606,27 +1068,100 @@ impl PkiSimDriver {
             self.pub_a.state.publish_tick(),
             Err(StateError::CatchingUp { .. })
         ));
+    }
 
-        self.oracle.truncate_to(h_common);
-        let oracle_after = self.oracle.recompute();
-        assert!(
-            self.pub_a.state.total_entries_count() == oracle_after.total_entries_count(),
-            "seed={seed} depth={depth} h_common inclusive count mismatch"
-        );
-        assert!(
-            self.pub_a.state.running_hash() == oracle_after.running_hash,
-            "seed={seed} depth={depth} running_hash restoration mismatch"
-        );
-        self.assert_reorg_key_membership(
-            surviving_key.as_ref(),
-            evicted_key.as_ref(),
-            &oracle_after,
-        );
-
-        self.replay_replacement_fork(h_common, tip_height, evicted_key, surviving_key);
+    fn record_reorg_trace_and_metrics(&mut self, depth: u32, replacement_blocks: Vec<SimBlock>) {
+        assert!(depth >= 1);
+        if self.cfg.record_trace {
+            let repl_actions: Vec<Vec<SimAction>> =
+                replacement_blocks.into_iter().map(|b| b.actions).collect();
+            self.recorded_trace.push(SimTraceAction::Reorg {
+                depth,
+                fork_id: self.fork_id,
+                replacement_blocks: repl_actions,
+            });
+        }
         self.reorgs_executed += 1;
         if depth > self.max_reorg_depth {
             self.max_reorg_depth = depth;
+        }
+        if depth >= FINALITY_DEPTH_BLOCKS - 1 {
+            self.boundary_cliffs_exercised += 1;
+        }
+        assert!(self.reorgs_executed >= 1);
+    }
+
+    fn snapshot_contested_ranks_and_heights(&self) -> Vec<Option<(u32, u32)>> {
+        if self.contested_keys.is_empty() || self.oracle.blocks().is_empty() {
+            return Vec::new();
+        }
+        let snap = self.oracle.recompute();
+        self.contested_keys
+            .iter()
+            .map(|ek| {
+                let digest = ek.digest(&self.genesis_hash);
+                snap.lookup_rank_and_height(&digest)
+            })
+            .collect()
+    }
+
+    fn verify_contested_ranks_and_reg_heights(&self, oracle_snap: &OracleSnapshot) {
+        let seed = self.cfg.seed;
+        for ek in &self.contested_keys {
+            let digest = ek.digest(&self.genesis_hash);
+            let expected = oracle_snap.lookup_rank_and_height(&digest);
+            let rank_a = self.pub_a.state.lookup_rank(&digest);
+            let rank_b = self.pub_b.state.lookup_rank(&digest);
+            assert!(
+                rank_a == rank_b,
+                "seed={seed} contested rank diverged: pub_a={rank_a:?} pub_b={rank_b:?}"
+            );
+            match expected {
+                None => {
+                    assert!(
+                        rank_a.is_none(),
+                        "seed={seed} evicted contested key still present at rank {rank_a:?}"
+                    );
+                }
+                Some((expected_rank, expected_reg_height)) => {
+                    assert!(
+                        rank_a == Some(expected_rank),
+                        "seed={seed} contested rank mismatch: got {rank_a:?} exp {expected_rank}"
+                    );
+                    if let Some(bs) = self.pub_a.state.block_state(expected_reg_height) {
+                        assert!(
+                            bs.total_entries_count > expected_rank,
+                            "seed={seed} h={expected_reg_height} count {} <= {expected_rank}",
+                            bs.total_entries_count
+                        );
+                        if expected_reg_height > self.cfg.activation_height
+                            && let Some(prev_bs) =
+                                self.pub_a.state.block_state(expected_reg_height - 1)
+                        {
+                            assert!(
+                                prev_bs.total_entries_count <= expected_rank,
+                                "seed={seed} prev height {} count {} > rank {expected_rank}",
+                                expected_reg_height - 1,
+                                prev_bs.total_entries_count
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn count_verified_duplicate_promotions(
+        &mut self,
+        before: &[Option<(u32, u32)>],
+        oracle_after: &OracleSnapshot,
+    ) {
+        for (ek, pre) in self.contested_keys.iter().zip(before.iter()) {
+            let digest = ek.digest(&self.genesis_hash);
+            let post = oracle_after.lookup_rank_and_height(&digest);
+            if *pre != post && post.is_some() {
+                self.duplicate_promotions_verified += 1;
+            }
         }
     }
 
@@ -663,43 +1198,16 @@ impl PkiSimDriver {
         tip_height: u32,
         evicted_key: Option<EncapsulationKey>,
         surviving_key: Option<EncapsulationKey>,
-    ) {
+    ) -> Vec<SimBlock> {
         let seed = self.cfg.seed;
+        assert!(tip_height > h_common);
         self.fork_id += 1;
-        let mut replacement_blocks: Vec<SimBlock> =
-            Vec::with_capacity(u32_to_usize(tip_height - h_common));
-
-        let mut h = h_common + 1;
-        while h <= tip_height {
-            let prev = self.pub_a.state.total_entries_count();
-            let mut block = if h == h_common + 1 {
-                build_fork_reappearance_block(
-                    &mut self.prng,
-                    h,
-                    self.fork_id,
-                    evicted_key.as_ref(),
-                    surviving_key.as_ref(),
-                )
-            } else {
-                self.generate_next_block(h, prev)
-            };
-            if self.cfg.fast_fill_mode && h > h_common + 1 {
-                block = generate_pki_sim_block(
-                    &mut self.prng,
-                    h,
-                    BlockGenProfile {
-                        fork_id: self.fork_id,
-                        target_valid_keys_min: 0,
-                        target_valid_keys_max: 2,
-                        inject_faults: true,
-                    },
-                    &mut self.known_keys,
-                );
-            }
-            replacement_blocks.push(block);
-            h += 1;
-        }
-
+        let replacement_blocks = self.build_replacement_fork_blocks(
+            h_common,
+            tip_height,
+            evicted_key.as_ref(),
+            surviving_key.as_ref(),
+        );
         self.feed_replacement_chunks(&replacement_blocks);
         assert!(
             !self.pub_a.state.is_catching_up(),
@@ -712,6 +1220,64 @@ impl PkiSimDriver {
         if is_publish_tick(tip_height, self.cfg.activation_height) {
             self.verify_publish_tick(tip_height, true);
         }
+        replacement_blocks
+    }
+
+    fn build_replacement_fork_blocks(
+        &mut self,
+        h_common: u32,
+        tip_height: u32,
+        evicted_key: Option<&EncapsulationKey>,
+        surviving_key: Option<&EncapsulationKey>,
+    ) -> Vec<SimBlock> {
+        let span_len = tip_height - h_common;
+        assert!(span_len >= 1);
+        let promote_shift = matches!(
+            self.cfg.swarm_profile,
+            Some(SwarmProfile::DuplicatePromotion | SwarmProfile::ReorgStorm)
+        ) && span_len >= 2;
+        let mut replacement_blocks: Vec<SimBlock> = Vec::with_capacity(u32_to_usize(span_len));
+
+        for h in (h_common + 1)..=tip_height {
+            let prev = self.pub_a.state.total_entries_count();
+            let block = if promote_shift && h == h_common + 1 {
+                build_fork_reappearance_block(&mut self.prng, h, self.fork_id, None, surviving_key)
+            } else if promote_shift && h == tip_height {
+                let extra = self.contested_keys.first();
+                build_fork_reappearance_block(
+                    &mut self.prng,
+                    h,
+                    self.fork_id,
+                    evicted_key.or(extra),
+                    surviving_key,
+                )
+            } else if h == h_common + 1 {
+                build_fork_reappearance_block(
+                    &mut self.prng,
+                    h,
+                    self.fork_id,
+                    evicted_key,
+                    surviving_key,
+                )
+            } else if self.cfg.fast_fill_mode {
+                generate_pki_sim_block(
+                    &mut self.prng,
+                    h,
+                    BlockGenProfile {
+                        fork_id: self.fork_id,
+                        target_valid_keys_min: 0,
+                        target_valid_keys_max: 2,
+                        inject_faults: true,
+                    },
+                    &mut self.known_keys,
+                )
+            } else {
+                self.generate_next_block(h, prev)
+            };
+            replacement_blocks.push(block);
+        }
+        assert!(replacement_blocks.len() == u32_to_usize(span_len));
+        replacement_blocks
     }
 
     fn feed_replacement_chunks(&mut self, blocks: &[SimBlock]) {
@@ -768,6 +1334,9 @@ impl PkiSimDriver {
         }
         let should_crash = if self.cfg.fast_fill_mode {
             offset == 8 || offset == 940 || offset == 1_940
+        } else if self.cfg.swarm_profile.is_some() {
+            self.prng
+                .chance(self.weights.crash_chance_num, self.weights.crash_chance_den)
         } else {
             self.prng.chance(1, 20)
         };
@@ -831,17 +1400,21 @@ impl PkiSimDriver {
             self.pub_b.state.running_hash() == self.pub_a.state.running_hash(),
             "seed={seed} pub_b running_hash diverged after crash recovery"
         );
+        if self.cfg.record_trace {
+            self.recorded_trace.push(SimTraceAction::CrashRecover);
+        }
         self.crashes_recovered += 1;
     }
 
-    fn into_summary(self) -> PkiVoprSummary {
+    fn into_summary_and_trace(self) -> (PkiVoprSummary, Vec<SimTraceAction>) {
         let final_height = self.pub_a.state.current_height().expect("ingested blocks");
         let final_entries = self.pub_a.state.total_entries_count();
         let final_tables = div_ceil_u32(final_entries, DATA_TABLE_ENTRIES_COUNT_MAX);
         assert!(self.pub_a.state.running_hash() == self.pub_b.state.running_hash());
         assert!(self.ticks_verified >= 1);
-        PkiVoprSummary {
+        let summary = PkiVoprSummary {
             seed: self.cfg.seed,
+            swarm_profile: self.weights.profile,
             final_height,
             final_entries_count: final_entries,
             final_tables_count: final_tables,
@@ -853,7 +1426,11 @@ impl PkiSimDriver {
             slot_boundary_crossed: self.slot_boundary_crossed,
             table_boundary_crossed: self.table_boundary_crossed,
             final_table_observed: !self.final_anchors.is_empty(),
-        }
+            duplicate_promotions_verified: self.duplicate_promotions_verified,
+            malformed_probes_verified: self.malformed_probes_verified,
+            boundary_cliffs_exercised: self.boundary_cliffs_exercised,
+        };
+        (summary, self.recorded_trace)
     }
 }
 

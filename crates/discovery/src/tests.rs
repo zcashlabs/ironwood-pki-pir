@@ -249,6 +249,7 @@ fn rpc_block_json_parser_skips_coinbase_and_rejects_malformed() {
     let bad_hex = json!({
         "height": 42,
         "hash": block_hash_hex,
+        "previousblockhash": prev_hash_hex,
         "tx": [ {}, { "actions": [{ "opaque_bytes": "not-valid-hex!!" }] } ]
     });
     assert!(matches!(
@@ -928,4 +929,310 @@ fn dummy_ml_kem_ciphertext_and_bound_hybrid_kdf_properties() {
     assert_ne!(k_base, k_diff_entry);
     assert_ne!(k_base, k_diff_epk);
     assert_ne!(k_base, k_diff_cmx);
+}
+
+#[test]
+fn ziggura_variant_two_rpc_checks_cardinality_length_digest_and_byte_order() {
+    use crate::chain::{rpc_delivery, rpc_display_hash, rpc_opaque_payloads};
+    let iw_legacy = serde_json::json!({
+        "bundleVariant": 2, "deliveryLen": 1, "actions": [{}], "vDelivery": ["ab"],
+        "ironwood_delivery_digest": "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"
+    });
+    let block_legacy = serde_json::json!({
+        "height": 256, "hash": "ab".repeat(32), "previousblockhash": "ce".repeat(32),
+        "tx": [{}, {"ironwood": iw_legacy}]
+    });
+    let parsed_legacy = parse_rpc_block_json(&block_legacy).unwrap();
+    assert_eq!(parsed_legacy.actions[0].opaque_bytes, [0xab]);
+    assert_eq!(
+        rpc_display_hash(&format!("01{}", "00".repeat(31))).unwrap()[31],
+        1
+    );
+
+    // Also accept Opaque Action Payloads for Ironwood JSON-RPC field names (`opaquePayloadLen`,
+    // `vOpaquePayloads`, `ironwood_opaque_payloads_digest` / `ironwood_opaque_payload_digest`).
+    let iw_opaque = serde_json::json!({
+        "bundleVariant": 2, "opaquePayloadLen": 1, "actions": [{}], "vOpaquePayloads": ["ab"],
+        "ironwood_opaque_payloads_digest": "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"
+    });
+    let block_opaque = serde_json::json!({
+        "height": 256, "hash": "ab".repeat(32), "previousblockhash": "ce".repeat(32),
+        "tx": [{}, {"ironwood": iw_opaque}]
+    });
+    let parsed_opaque = parse_rpc_block_json(&block_opaque).unwrap();
+    assert_eq!(parsed_opaque.actions[0].opaque_bytes, [0xab]);
+    assert_eq!(rpc_opaque_payloads(&iw_opaque).unwrap(), vec![vec![0xab]]);
+    assert_eq!(rpc_delivery(&iw_opaque).unwrap(), vec![vec![0xab]]);
+
+    // Conflicting new and legacy fields must fail closed.
+    let mut conflicting = iw_opaque.clone();
+    conflicting["vDelivery"] = serde_json::json!(["cd"]);
+    assert!(rpc_opaque_payloads(&conflicting).is_err());
+
+    for (field, bad) in [
+        ("vDelivery", serde_json::json!(["aa"])),
+        ("actions", serde_json::json!([])),
+        ("deliveryLen", serde_json::json!(2049)),
+        ("bundleVariant", serde_json::json!(0)),
+        ("bundleVariant", serde_json::json!(1)),
+        ("ironwood_delivery_digest", serde_json::json!(null)),
+    ] {
+        let mut malformed = iw_legacy.clone();
+        malformed[field] = bad;
+        assert!(rpc_delivery(&malformed).is_err());
+        let mut bad_block = block_legacy.clone();
+        bad_block["tx"][1]["ironwood"] = malformed;
+        assert!(parse_rpc_block_json(&bad_block).is_err());
+    }
+    for txs in [json!([]), json!([{}, "txid"]), json!([{"ironwood": iw_legacy}])] {
+        let mut bad = block_legacy.clone();
+        bad["tx"] = txs;
+        assert!(parse_rpc_block_json(&bad).is_err());
+    }
+}
+
+#[test]
+fn direct_ml_kem_trial_decryption_base_1088_and_mixed_1120_and_fail_closed() {
+    use ironwood_pki_protocol::{
+        encode_opaque_payload_with_filler, encode_registration_action, first_contact_tag,
+    };
+
+    let bob_pir = IronwoodWalletIdentity::from_seed([0x11; 11], [0x22; 32], [0x33; 64]).unwrap();
+    let carol_non_pir =
+        IronwoodWalletIdentity::from_seed([0x44; 11], [0x55; 32], [0x66; 64]).unwrap();
+    let dave_other =
+        IronwoodWalletIdentity::from_seed([0x77; 11], [0x88; 32], [0x99; 64]).unwrap();
+
+    // 1. Direct trial decryption on a 1,088-byte base ML-KEM payload (zero PIR).
+    let (ct_base, ss_base) = ml_kem_encapsulate(carol_non_pir.ek()).unwrap();
+    let epk_base = [0xA1u8; 32];
+    let cmx_base = [0xA2u8; 32];
+    let ecdh_base = [0xA3u8; 32];
+    let plaintext_base = b"base-1088-ml-kem-note-plaintext".to_vec();
+    let (enc_base, key_base) = crate::wallet::seal_hybrid_note_ciphertext(
+        &TEST_GENESIS,
+        &carol_non_pir.diversifier,
+        &carol_non_pir.pk_d,
+        &carol_non_pir.ek_digest(&TEST_GENESIS),
+        &ct_base,
+        &epk_base,
+        &cmx_base,
+        &ecdh_base,
+        &ss_base,
+        &plaintext_base,
+    )
+    .unwrap();
+    let action_base = crate::wallet::OpaqueActionCiphertext {
+        opaque_payload: &ct_base,
+        ephemeral_key: epk_base,
+        cmx: cmx_base,
+        ecdh_shared_secret: ecdh_base,
+        enc_ciphertext: &enc_base,
+    };
+    let dec_base = carol_non_pir
+        .trial_decrypt_opaque_payload(&TEST_GENESIS, &action_base)
+        .expect("1,088 B base ML-KEM payload must trial-decrypt directly without PIR");
+    assert_eq!(dec_base.plaintext, plaintext_base);
+    assert_eq!(dec_base.kem_shared_secret, ss_base);
+    assert_eq!(dec_base.note_key, key_base);
+    assert_eq!(dec_base.discovery_metadata, None);
+
+    // Wrong key fails closed cleanly without panicking.
+    assert!(
+        dave_other
+            .trial_decrypt_opaque_payload(&TEST_GENESIS, &action_base)
+            .is_none()
+    );
+
+    // 2. Mixed 1,120-byte bundle:
+    //    - action 0: PIR recipient Bob (`kem_ct || tag || hint`)
+    //    - action 1: non-PIR recipient Carol (`kem_ct || 32 B random filler`)
+    //    - action 2: throwaway dummy change output (`dummy_kem_ct || 32 B random filler`)
+    let (ct_bob, ss_bob) = ml_kem_encapsulate(bob_pir.ek()).unwrap();
+    let bob_tag = first_contact_tag(
+        &TEST_GENESIS,
+        &bob_pir.diversifier,
+        &bob_pir.pk_d,
+        &bob_pir.ek_digest(&TEST_GENESIS),
+    );
+    let bob_hint = [0x5Au8; 16];
+    let payload_bob = encode_discovery_action(bob_tag, &ct_bob, &bob_hint);
+    assert_eq!(&payload_bob[0..1_088], &ct_bob);
+    assert_eq!(&payload_bob[1_088..1_104], bob_tag.as_bytes());
+    assert_eq!(&payload_bob[1_104..1_120], &bob_hint);
+
+    let epk_bob = [0xB1u8; 32];
+    let cmx_bob = [0xB2u8; 32];
+    let ecdh_bob = [0xB3u8; 32];
+    let plaintext_bob = b"pir-tagged-1120-note-plaintext".to_vec();
+    let (enc_bob, key_bob) = crate::wallet::seal_hybrid_note_ciphertext(
+        &TEST_GENESIS,
+        &bob_pir.diversifier,
+        &bob_pir.pk_d,
+        &bob_pir.ek_digest(&TEST_GENESIS),
+        &payload_bob,
+        &epk_bob,
+        &cmx_bob,
+        &ecdh_bob,
+        &ss_bob,
+        &plaintext_bob,
+    )
+    .unwrap();
+
+    let (ct_carol, ss_carol) = ml_kem_encapsulate(carol_non_pir.ek()).unwrap();
+    let carol_filler = [0xCDu8; 32];
+    let payload_carol = encode_opaque_payload_with_filler(&ct_carol, &carol_filler);
+    let epk_carol = [0xC1u8; 32];
+    let cmx_carol = [0xC2u8; 32];
+    let ecdh_carol = [0xC3u8; 32];
+    let plaintext_carol = b"non-pir-filler-1120-note-plaintext".to_vec();
+    let (enc_carol, key_carol) = crate::wallet::seal_hybrid_note_ciphertext(
+        &TEST_GENESIS,
+        &carol_non_pir.diversifier,
+        &carol_non_pir.pk_d,
+        &carol_non_pir.ek_digest(&TEST_GENESIS),
+        &payload_carol,
+        &epk_carol,
+        &cmx_carol,
+        &ecdh_carol,
+        &ss_carol,
+        &plaintext_carol,
+    )
+    .unwrap();
+
+    let payload_dummy = crate::wallet::dummy_ml_kem_opaque_payload_1120().unwrap();
+    let enc_dummy = vec![0xEEu8; 580];
+
+    let mixed_bundle = [
+        crate::wallet::OpaqueActionCiphertext {
+            opaque_payload: &payload_bob,
+            ephemeral_key: epk_bob,
+            cmx: cmx_bob,
+            ecdh_shared_secret: ecdh_bob,
+            enc_ciphertext: &enc_bob,
+        },
+        crate::wallet::OpaqueActionCiphertext {
+            opaque_payload: &payload_carol,
+            ephemeral_key: epk_carol,
+            cmx: cmx_carol,
+            ecdh_shared_secret: ecdh_carol,
+            enc_ciphertext: &enc_carol,
+        },
+        crate::wallet::OpaqueActionCiphertext {
+            opaque_payload: &payload_dummy,
+            ephemeral_key: [0xD1u8; 32],
+            cmx: [0xD2u8; 32],
+            ecdh_shared_secret: [0xD3u8; 32],
+            enc_ciphertext: &enc_dummy,
+        },
+    ];
+
+    // Non-PIR trial decryption of Bob's `tag || hint` 1,120-byte action succeeds directly!
+    let bob_hits = bob_pir.trial_decrypt_bundle(&TEST_GENESIS, &mixed_bundle);
+    assert_eq!(bob_hits.len(), 1);
+    assert_eq!(bob_hits[0].action_index, 0);
+    assert_eq!(bob_hits[0].note.plaintext, plaintext_bob);
+    assert_eq!(bob_hits[0].note.kem_shared_secret, ss_bob);
+    assert_eq!(bob_hits[0].note.note_key, key_bob);
+    assert_eq!(
+        bob_hits[0].note.discovery_metadata.as_ref().unwrap()[0..16],
+        *bob_tag.as_bytes()
+    );
+    assert_eq!(
+        bob_hits[0].note.discovery_metadata.as_ref().unwrap()[16..32],
+        bob_hint
+    );
+
+    // Non-PIR trial decryption of Carol's 32-byte random filler 1,120-byte action succeeds!
+    let carol_hits = carol_non_pir.trial_decrypt_bundle(&TEST_GENESIS, &mixed_bundle);
+    assert_eq!(carol_hits.len(), 1);
+    assert_eq!(carol_hits[0].action_index, 1);
+    assert_eq!(carol_hits[0].note.plaintext, plaintext_carol);
+    assert_eq!(carol_hits[0].note.kem_shared_secret, ss_carol);
+    assert_eq!(carol_hits[0].note.note_key, key_carol);
+    assert_eq!(carol_hits[0].note.discovery_metadata, Some(carol_filler));
+
+    // Unrelated recipient Dave gets zero hits (dummy & others fail closed).
+    assert!(
+        dave_other
+            .trial_decrypt_bundle(&TEST_GENESIS, &mixed_bundle)
+            .is_empty()
+    );
+
+    // 3. Tampered trailing bytes (`tag`, `hint`, or filler) MUST fail closed because KDF binds
+    //    the full `vOpaquePayloads[i]` bytes (`len(payload) || payload`).
+    for &offset in &[0usize, 1_087, 1_088, 1_103, 1_104, 1_119] {
+        let mut tampered_bob = payload_bob;
+        tampered_bob[offset] ^= 0x01;
+        let tampered_action = crate::wallet::OpaqueActionCiphertext {
+            opaque_payload: &tampered_bob,
+            ephemeral_key: epk_bob,
+            cmx: cmx_bob,
+            ecdh_shared_secret: ecdh_bob,
+            enc_ciphertext: &enc_bob,
+        };
+        assert!(
+            bob_pir
+                .trial_decrypt_opaque_payload(&TEST_GENESIS, &tampered_action)
+                .is_none(),
+            "bit flip at offset {offset} must fail closed"
+        );
+    }
+
+    // Truncating a 1,120-byte payload down to its 1,088-byte kem_ct MUST also fail closed because
+    // the bound KDF commits to `len(payload) || payload`.
+    let truncated_action = crate::wallet::OpaqueActionCiphertext {
+        opaque_payload: &payload_bob[0..1_088],
+        ephemeral_key: epk_bob,
+        cmx: cmx_bob,
+        ecdh_shared_secret: ecdh_bob,
+        enc_ciphertext: &enc_bob,
+    };
+    assert!(
+        bob_pir
+            .trial_decrypt_opaque_payload(&TEST_GENESIS, &truncated_action)
+            .is_none()
+    );
+
+    // Unsupported lengths (0, 1087, 1119, 1188 ZKR1, 2048), truncated encCiphertext, and
+    // mixed-length bundles all fail closed cleanly without panicking.
+    let reg_payload = encode_registration_action(bob_pir.ek());
+    for bad_payload in [
+        &[][..],
+        &payload_bob[..1_087],
+        &payload_bob[..1_119],
+        &reg_payload[..],
+        &[0x42u8; 2_048][..],
+    ] {
+        let bad_action = crate::wallet::OpaqueActionCiphertext {
+            opaque_payload: bad_payload,
+            ephemeral_key: epk_bob,
+            cmx: cmx_bob,
+            ecdh_shared_secret: ecdh_bob,
+            enc_ciphertext: &enc_bob,
+        };
+        assert!(
+            bob_pir
+                .trial_decrypt_opaque_payload(&TEST_GENESIS, &bad_action)
+                .is_none()
+        );
+    }
+    let short_ct_action = crate::wallet::OpaqueActionCiphertext {
+        opaque_payload: &ct_base,
+        ephemeral_key: epk_base,
+        cmx: cmx_base,
+        ecdh_shared_secret: ecdh_base,
+        enc_ciphertext: &[0u8; 15],
+    };
+    assert!(
+        carol_non_pir
+            .trial_decrypt_opaque_payload(&TEST_GENESIS, &short_ct_action)
+            .is_none()
+    );
+    assert!(
+        carol_non_pir
+            .trial_decrypt_bundle(&TEST_GENESIS, &[action_base, mixed_bundle[0]])
+            .is_empty()
+    );
+    assert!(carol_non_pir.trial_decrypt_bundle(&TEST_GENESIS, &[]).is_empty());
 }

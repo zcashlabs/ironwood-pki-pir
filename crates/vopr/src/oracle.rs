@@ -23,11 +23,26 @@ pub struct OracleSnapshot {
     pub anchor_height: u32,
     pub anchor_hash: [u8; 32],
     pub entries: Vec<(KeyDigest, EncapsulationKey)>,
+    pub reg_heights: Vec<u32>,
     pub running_hash: [u8; 32],
     pub table_close_heights: Vec<Option<u32>>,
 }
 
 impl OracleSnapshot {
+    /// Looks up the exact canonical `(rank_index, reg_height)` of `digest` in this snapshot.
+    pub fn lookup_rank_and_height(&self, digest: &KeyDigest) -> Option<(u32, u32)> {
+        assert!(self.entries.len() == self.reg_heights.len());
+        for (idx, (d, _)) in self.entries.iter().enumerate() {
+            if d == digest {
+                let rank = usize_to_u32(idx).expect("rank fits u32");
+                let reg_height = self.reg_heights[idx];
+                assert!(reg_height <= self.anchor_height);
+                return Some((rank, reg_height));
+            }
+        }
+        None
+    }
+
     /// Returns the total count of unique registered entries (`0..=u32::MAX`).
     pub fn total_entries_count(&self) -> u32 {
         let count = usize_to_u32(self.entries.len()).expect("entries count fits u32");
@@ -149,6 +164,12 @@ impl PkiGenesisOracle {
         oracle
     }
 
+    /// Returns the configured activation height for this oracle.
+    pub fn activation_height(&self) -> u32 {
+        assert!(self.genesis_hash.len() == 32);
+        self.activation_height
+    }
+
     /// Returns the stored canonical blocks from activation height onward.
     pub fn blocks(&self) -> &[SimBlock] {
         assert!(self.genesis_hash.len() == 32);
@@ -183,6 +204,7 @@ impl PkiGenesisOracle {
         assert!(!self.blocks.is_empty());
         let mut seen: HashSet<KeyDigest> = HashSet::new();
         let mut entries: Vec<(KeyDigest, EncapsulationKey)> = Vec::new();
+        let mut reg_heights: Vec<u32> = Vec::new();
         let mut running_hash = running_hash_initial();
         let mut table_close_heights: Vec<Option<u32>> = Vec::new();
 
@@ -195,6 +217,7 @@ impl PkiGenesisOracle {
                     if seen.insert(digest) {
                         let rank_index = usize_to_u32(entries.len()).expect("rank fits u32");
                         entries.push((digest, ek_ref.to_owned_key()));
+                        reg_heights.push(block.height);
                         running_hash = running_hash_update(&running_hash, &digest);
                         record_oracle_table_close(
                             &mut table_close_heights,
@@ -207,11 +230,13 @@ impl PkiGenesisOracle {
         }
         let tip = self.blocks.last().expect("checked non-empty");
         assert!(entries.len() == seen.len());
+        assert!(entries.len() == reg_heights.len());
         OracleSnapshot {
             genesis_hash: self.genesis_hash,
             anchor_height: tip.height,
             anchor_hash: tip.block_hash,
             entries,
+            reg_heights,
             running_hash,
             table_close_heights,
         }

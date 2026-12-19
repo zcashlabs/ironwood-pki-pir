@@ -1,0 +1,22 @@
+[package]
+name = "ironwood-dst"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Zero-wall-clock, zero-OS-I/O, single-threaded 64-bit-seed TigerStyle deterministic simulation testing harnesses for Ironwood PKI PIR, Payment Discovery PIR, and Benefactor Relay"
+
+[dependencies]
+hex.workspace = true
+hmac.workspace = true
+ironwood-pki-discovery.workspace = true
+ironwood-pki-pir.workspace = true
+ironwood-pki-protocol.workspace = true
+ironwood-pki-relay.workspace = true
+ironwood-pki-state.workspace = true
+ml-kem.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

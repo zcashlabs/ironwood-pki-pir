@@ -16,7 +16,7 @@ mod tests;
 pub use chain::{
     BlockAction, BlockActions, ChainBlockSource, InMemoryRegtestChain, RPC_BLOCK_TXS_MAX,
     RPC_TX_ACTIONS_MAX, RegtestJsonRpcSource, compute_simulated_block_hash, parse_rpc_block_json,
-    validate_block_actions,
+    rpc_delivery, rpc_opaque_payloads, validate_block_actions,
 };
 pub use client::{CLIENT_SETUP_CACHE_MAX, CLIENT_STALE_RETRY_MAX, DiscoveryPirClient};
 pub use error::DiscoveryError;
@@ -37,7 +37,10 @@ pub use state::{
     ReorgOutcome, discovery_running_hash_initial, discovery_running_hash_update,
 };
 pub use wallet::{
-    HYBRID_BOUND_NOTE_KEY_DOMAIN, HYBRID_NOTE_KEY_DOMAIN, IronwoodWalletIdentity,
-    ML_KEM_SEED_BYTES, derive_bound_hybrid_note_key, derive_hybrid_note_key,
-    dummy_ml_kem_delivery_ciphertext, ml_kem_decapsulate, ml_kem_encapsulate,
+    BundleDecryptedNote, DecryptedNote, HYBRID_BOUND_NOTE_KEY_DOMAIN, HYBRID_NOTE_KEY_DOMAIN,
+    IronwoodWalletIdentity, ML_KEM_SEED_BYTES, NOTE_AEAD_TAG_BYTES, OpaqueActionCiphertext,
+    derive_bound_hybrid_note_key, derive_hybrid_note_key, dummy_ml_kem_delivery_ciphertext,
+    dummy_ml_kem_opaque_payload_1120, is_trial_decryptable_opaque_payload_len, ml_kem_decapsulate,
+    ml_kem_encapsulate, seal_hybrid_note_ciphertext, trial_decrypt_bundle,
+    trial_decrypt_opaque_payload,
 };

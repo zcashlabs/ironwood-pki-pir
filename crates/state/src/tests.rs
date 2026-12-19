@@ -680,4 +680,35 @@ fn begin_catch_up_is_monotonic_and_never_lowers_reorg_or_active_target() {
     assert!(sm.publish_tick().expect("tick 12").anchor_height == 12);
 }
 
-
+#[test]
+fn nu9_registration_block_uses_zip218_budget_atomically() {
+    let mut sm = RegistryStateMachine::new(make_config(256, 1)).unwrap();
+    let data: Vec<_> = (0..331)
+        .map(|id| encode_registration_action(&make_valid_key(id)))
+        .collect();
+    let actions: Vec<_> = data
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| BlockAction {
+            tx_index: 1 + i as u32 / 8,
+            action_index: i as u32 % 8,
+            opaque_bytes: entry,
+        })
+        .collect();
+    for bytes in [&[][..], &[0; 2049]] {
+        let invalid = BlockAction {
+            tx_index: 1,
+            action_index: 0,
+            opaque_bytes: bytes,
+        };
+        assert!(matches!(
+            sm.ingest_nu9_block(256, [1; 32], &[invalid]),
+            Err(StateError::InvalidDeliveryBounds)
+        ));
+    }
+    assert!(sm.ingest_nu9_block(256, [1; 32], &actions).is_err());
+    assert_eq!(sm.current_height(), None);
+    let outcome = sm.ingest_nu9_block(256, [1; 32], &actions[..330]).unwrap();
+    assert_eq!(outcome.accepted_entries_count, 330);
+    assert_eq!(sm.publish_tick().unwrap().total_entries_count, 330);
+}

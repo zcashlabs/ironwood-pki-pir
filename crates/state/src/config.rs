@@ -4,7 +4,7 @@ use ironwood_pki_protocol::{
     ACTION_OPAQUE_BYTES_MAX, BLOCK_OPAQUE_BYTES_MAX, BLOCK_STATE_RING_SLOTS_COUNT,
     DATA_TABLE_ENTRIES_COUNT_MAX, DEDUP_PROBE_STEPS_MAX, FINALITY_DEPTH_BLOCKS,
     MUTABLE_TABLES_DIFF_MAX, PUBLICATIONS_RETAINED_COUNT, REGISTRATION_ACTION_BYTES,
-    REPLAY_BLOCKS_PER_TICK_MAX, const_assert, div_exact_u32,
+    REPLAY_BLOCKS_PER_TICK_MAX, ZIP218_BLOCK_ACTIONS_MAX, const_assert, div_exact_u32,
 };
 
 use crate::error::StateError;
@@ -16,9 +16,9 @@ pub const BLOCK_VALID_KEYS_MAX: u32 = 27;
 
 /// Maximum unfinalized tables a worst-case 1,000-block max-saturation reorg can touch.
 ///
-/// `1,000 * 27 = 27,000` keys spans at most `ceil(27,000 / 24,576) + 1 = 3` table boundaries.
+/// NU9 permits 330 keys per block. A reorg can touch a partial table plus 14 more.
 /// Normal 4-block ticks modify at most `MUTABLE_TABLES_DIFF_MAX = 2` tables.
-pub const REORG_MUTABLE_TABLES_MAX: u32 = 3;
+pub const REORG_MUTABLE_TABLES_MAX: u32 = 15;
 
 /// Maximum `data_tables_capacity_max` whose 2x power-of-two dedup slot count fits in `u32`
 /// (`43,690 * 24,576 = 1,073,725,440` keys -> `2^31` dedup slots).
@@ -29,7 +29,7 @@ const_assert!(BLOCK_VALID_KEYS_MAX * REGISTRATION_ACTION_BYTES <= BLOCK_OPAQUE_B
 const_assert!((BLOCK_VALID_KEYS_MAX + 1) * REGISTRATION_ACTION_BYTES > BLOCK_OPAQUE_BYTES_MAX);
 const_assert!(REORG_MUTABLE_TABLES_MAX >= MUTABLE_TABLES_DIFF_MAX);
 const_assert!(
-    (FINALITY_DEPTH_BLOCKS * BLOCK_VALID_KEYS_MAX)
+    (FINALITY_DEPTH_BLOCKS * ZIP218_BLOCK_ACTIONS_MAX)
         < (REORG_MUTABLE_TABLES_MAX - 1) * DATA_TABLE_ENTRIES_COUNT_MAX
 );
 const_assert!(BLOCK_STATE_RING_SLOTS_COUNT == FINALITY_DEPTH_BLOCKS + 1);
