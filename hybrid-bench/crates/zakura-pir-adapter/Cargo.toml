@@ -1,0 +1,39 @@
+[package]
+name = "zakura-pir-adapter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Zakura PR #3029 regtest harness and Discovery PIR ingestion adapter"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+blake2b_simd.workspace = true
+hex.workspace = true
+hybrid-direct.workspace = true
+incrementalmerkletree.workspace = true
+ironwood-pki-discovery.workspace = true
+ironwood-pki-pir.workspace = true
+ironwood-pki-protocol.workspace = true
+ironwood-pki-state.workspace = true
+orchard.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+secp256k1 = "0.33"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+zcash_address.workspace = true
+zcash_primitives = { workspace = true, features = ["transparent-inputs"] }
+zcash_protocol.workspace = true
+zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
+
+[dev-dependencies]
+bls12_381 = { package = "zakura-bls12-381", git = "https://github.com/zcashlabs/common", rev = "ce744571d132e973afc33e2f21e058ce4420a6d9", default-features = false }
+jubjub = { package = "zakura-jubjub", git = "https://github.com/zcashlabs/common", rev = "ce744571d132e973afc33e2f21e058ce4420a6d9", default-features = false }
+sapling = { package = "zakura-sapling-crypto", git = "https://github.com/zcashlabs/common", rev = "ce744571d132e973afc33e2f21e058ce4420a6d9" }
+tonic.workspace = true
