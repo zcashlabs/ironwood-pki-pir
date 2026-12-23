@@ -167,7 +167,7 @@ four design challenges:
   requests, setup fetches, timing, and client IP addresses, and may attempt to
   withhold spans, replay stale maps, serve tampered rows, or induce retries.
 * A *passive chain observer* archives every on-chain transaction, any public
-  `ZKR2` encapsulation key from [^pki-pir], and every fixed `1,600`-byte
+  `ZKR1` encapsulation key from [^pki-pir], and every fixed `1,600`-byte
   opaque payload, and may hold a future cryptographically relevant quantum
   computer (CRQC) capable of breaking Pallas discrete logarithms.
 * A *spam or targeted-collision adversary* pays transaction fees to flood one
@@ -245,10 +245,10 @@ prefix: every payment entry consists solely of `kem_ct(1,568) || tag(32)`.
 Placing `kem_ct` at byte offset `0` lets non-PIR wallets trial-decapsulate
 `vOpaquePayloads[i][0..1568]` directly. Under the flat `5` logical-action fee
 per Action of [^opaque-payloads], PIR and non-PIR payments share one exact
-`1,600`-byte anonymity set. Optional `ZKR2` key registrations use
-`"ZKR2"(4) || ek(1,568) || 0x00^28` [^pki-pir] inside the same fixed
-`1,600`-byte slot; discovery indexers skip every `"ZKR2"`-prefixed entry
-(including malformed `"ZKR2"` entries).
+`1,600`-byte anonymity set. Optional `ZKR1` key registrations use
+`"ZKR1"(4) || ek(1,568) || 0x00^28` [^pki-pir] inside the same fixed
+`1,600`-byte slot; discovery indexers skip every `"ZKR1"`-prefixed entry
+(including malformed `"ZKR1"` entries).
 
 ## Scope-salted placement and duplicate-tag preservation
 
@@ -349,7 +349,7 @@ coinbase, Variant 0, and Variant 2 bundles in strict `(tx_index, action_index)`
 order. For each non-coinbase Variant 2 action:
 
 1. Reject any Variant 2 bundle whose action payload length is not `1,600` bytes.
-2. If `vOpaquePayloads[i][0..4] == "ZKR2"`, skip the action (still advancing
+2. If `vOpaquePayloads[i][0..4] == "ZKR1"`, skip the action (still advancing
    `action_pos`), even if trailing bytes or FIPS 203 coefficients are malformed.
 3. Reject all-zero `tag` (ensuring no valid occupied slot can collide with an
    empty all-zero slot).
@@ -632,7 +632,7 @@ zero `GetTransaction`.
 # Security Considerations
 
 * **Untrusted inputs and streaming bounds.** Publishers MUST reject all-zero
-  tags, skip `"ZKR2"`-prefixed actions without indexing them as discovery
+  tags, skip `"ZKR1"`-prefixed actions without indexing them as discovery
   entries, and fail closed if any bucket exceeds `8` segments. Clients MUST
   bound HTTP reads (`4 MiB` map, `45,056 B` setup, `10,292 B` query reply),
   verify strict `0x00` row padding (`1,120` trailing bytes), verify
@@ -689,8 +689,8 @@ The reference implementation includes deterministic test coverage for:
   lookup from ciphertext fetch via a Receiver-style directory + companion table
   (or introducing a future compact repeat-channel bundle variant) to lower
   prepared server RAM at high daily volume.
-* **Prefix-free 1,600-byte payment payloads vs. ZKR2 magic.** Coordinate
-  with [^opaque-payloads] on reserving `"ZKR2"` with `0x00^28` trailer versus
+* **Prefix-free 1,600-byte payment payloads vs. ZKR1 magic.** Coordinate
+  with [^opaque-payloads] on reserving `"ZKR1"` with `0x00^28` trailer versus
   explicit namespace separation as future opaque payload schemes emerge.
 * **ZIP 32 / ZIP 333 key-hierarchy alignment.** Finalize per-diversifier vs.
   account-level `ZakuraIwHybKemSd` defaults and external/internal gap limits.

@@ -78,7 +78,7 @@ Query host
 Companion onboarding specification
 
 : The companion draft ZIP specifying zero-balance payment requests
-  (`req-pqek`), sweepable payment links, and self-funded `ZKR2` key
+  (`req-pqek`), sweepable payment links, and self-funded `ZKR1` key
   registration [^pq-onboarding].
 
 Companion payment discovery specification
@@ -110,8 +110,8 @@ chain-derived public key registry and single-server Private Information
 Retrieval (PIR) lookup protocol (`/registry/v1`) riding on the fixed
 `1,600`-byte Opaque Action Payloads for Ironwood [^opaque-payloads]:
 
-* **Chain-derived ek-only publication (ZKR2).** Registration actions carry
-  `"ZKR2"(4) || ek(1,568) || 0x00^28` (`1,600` bytes) inside
+* **Chain-derived ek-only publication (ZKR1).** Registration actions carry
+  `"ZKR1"(4) || ek(1,568) || 0x00^28` (`1,600` bytes) inside
   `vOpaquePayloads`. Ironwood receivers
   $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ are never published
   on-chain. Every independent publisher deterministically maps canonical blocks
@@ -191,14 +191,14 @@ challenges:
   one or more recipient addresses, and later computes discrete logarithms on
   Pallas.
 * A *passive chain observer* sees every on-chain transaction, including all
-  `ZKR2` registration payloads and payment opaque payloads.
+  `ZKR1` registration payloads and payment opaque payloads.
 * An *honest-but-curious query host* follows `/registry/v1` and `/discovery/v1`
   correctly while attempting to infer which encapsulation key or discovery tag
   a client requested.
 * An *active malicious query host* may serve stale maps, withhold newly
   registered keys, alter table rows or padding, or corrupt selected rows to
   observe whether a client retries.
-* A *spam adversary* submits large numbers of valid or invalid `ZKR2` entries
+* A *spam adversary* submits large numbers of valid or invalid `ZKR1` entries
   on-chain to bloat archival storage or force permanent PIR server memory
   growth.
 
@@ -270,10 +270,10 @@ that address to recognize first contacts to it.
 
 As noted in Opaque Action Payloads for Ironwood [^opaque-payloads], opaque
 payload bytes are public, and cleartext prefixes fingerprint transactions. A
-`ZKR2` registration action is intentionally public, whereas payment actions are
-private. Mixing a `ZKR2` registration action into a payment transaction would
+`ZKR1` registration action is intentionally public, whereas payment actions are
+private. Mixing a `ZKR1` registration action into a payment transaction would
 link the payment directly to the registered key. Wallets MUST NOT include a
-`ZKR2` registration action in a transaction that pays the registrant or spends
+`ZKR1` registration action in a transaction that pays the registrant or spends
 notes linked to the registrant (see [^pq-onboarding]).
 
 ## Network metadata and reaction attacks
@@ -318,7 +318,7 @@ discovery spans on a fixed schedule independent of observed traffic.
   recovery format, or ZIP 316 Unified Address typecode assignment (listed in
   [Open Issues]).
 * Specifying zero-balance onboarding URIs (`req-pqek`), sweepable gift links,
-  or self-funded `ZKR2` registration workflows (specified in [^pq-onboarding]).
+  or self-funded `ZKR1` registration workflows (specified in [^pq-onboarding]).
 * Prescribing internal publisher data structures, programming languages, or
   memory-allocation strategies beyond deterministic externally observable
   behavior.
@@ -362,7 +362,7 @@ registration transaction has reached sufficient confirmations on the canonical
 chain and the wallet has verified its key via a self-lookup against
 `/registry/v1` (see [^pq-onboarding]).
 
-## On-chain registration encoding (`ZKR2`)
+## On-chain registration encoding (`ZKR1`)
 
 Key registrations are carried in non-coinbase NU9 Ironwood opaque-payload
 bundles [^opaque-payloads] (`bundleType = 4`, regtest placeholder
@@ -372,14 +372,14 @@ prefix. Each registration action encodes one key:
 
 | Bytes | Field | Value / Type | Description |
 |------:|-------|--------------|-------------|
-| 4 | `magic` | `0x5A 0x4B 0x52 0x32` | ASCII `"ZKR2"`. |
+| 4 | `magic` | `0x5A 0x4B 0x52 0x31` | ASCII `"ZKR1"`. |
 | 1,568 | `ek` | `byte[1568]` | ML-KEM-1024 encapsulation key. |
 | 28 | `padding` | `0x00^28` | Mandatory zero trailer. |
 
-The strict 28-byte trailing zero check separates `ZKR2` registrations from
+The strict 28-byte trailing zero check separates `ZKR1` registrations from
 uniform `1,600`-byte payment discovery payloads (`kem_ct(1,568) || tag(32)`)
 with a $2^{-256}$ random collision probability (combined with the 4-byte
-`"ZKR2"` magic). A batch registration transaction carries $1 \le k \le 8$ `ZKR2`
+`"ZKR1"` magic). A batch registration transaction carries $1 \le k \le 8$ `ZKR1`
 actions in a single dedicated bundle. Wallets SHOULD sort keys in ascending
 lexicographical order of $\underline{\mathsf{D}}$ to avoid leaking submission
 arrival order.
@@ -389,8 +389,8 @@ Publishers scan every non-coinbase Ironwood Variant 2 bundle starting at
 apply the following deterministic rules to each `1,600`-byte entry
 `vOpaquePayloads[i]`:
 
-1. If `vOpaquePayloads[i]` does not begin with `"ZKR2"`, ignore it silently.
-2. If its first 4 bytes equal `"ZKR2"` and trailing bytes `1572..1600` are not
+1. If `vOpaquePayloads[i]` does not begin with `"ZKR1"`, ignore it silently.
+2. If its first 4 bytes equal `"ZKR1"` and trailing bytes `1572..1600` are not
    all `0x00`, skip it and continue processing the block (and do NOT index it as
    a discovery payload).
 3. Validate `ek = vOpaquePayloads[i][4..1572]` under FIPS 203 § 7.2 [^fips-203]:
@@ -409,8 +409,8 @@ $$\underline{\mathsf{running\_hash}}_{n+1} = \mathsf{SHA\text{-}256}(\text{"zcas
 
 with $\underline{\mathsf{running\_hash}}_0 = \mathtt{0x00}^{32}$.
 
-Publishers MUST index every valid canonical `ZKR2` entry mined on-chain
-irrespective of mempool fee policy. Any future registration version (`ZKR3`)
+Publishers MUST index every valid canonical `ZKR1` entry mined on-chain
+irrespective of mempool fee policy. Any future registration version (`ZKR2`)
 MUST specify an explicit activation height so independent publishers cannot
 diverge.
 
@@ -585,7 +585,7 @@ the companion Payment Discovery PIR ZIP [^payment-discovery].
 
 PKI Registry PIR hosts MAY co-locate `/discovery/v1` endpoints alongside
 `/registry/v1`, sharing the same native P8 `reinspiring` engine and static
-2-slot publication ring model while keeping `ZKR2` registrations and payment
+2-slot publication ring model while keeping `ZKR1` registrations and payment
 discovery entries strictly isolated.
 
 
@@ -650,7 +650,7 @@ Each prepared `32 MiB` native P8 `reinspiring` table occupies approximately
 `20,480` keys, a `5.23x` amplification over the 1,568-byte key). Under the
 fixed `1,600`-byte ZIP 317 fee policy in [^opaque-payloads] (flat `5` logical
 actions per Action: $1 + \lceil 1600 / 500 \rceil = 5$, at ZIP 2009's
-1,000-zatoshi marginal fee [^zip-2009]), a `ZKR2` registration action costs
+1,000-zatoshi marginal fee [^zip-2009]), a `ZKR1` registration action costs
 `5,000` zatoshis:
 
 * Registering 1,000,000 spam keys (`+7.64 GiB` of permanent PIR server RAM)
@@ -663,7 +663,7 @@ actions per Action: $1 + \lceil 1600 / 500 \rceil = 5$, at ZIP 2009's
 By contrast, Payment Discovery PIR spans are ephemeral and can be expired once
 old spans fall outside the wallet sync window. Relying on ZIP 317 directly
 requires no additional consensus rule beyond Opaque Action Payloads for
-Ironwood, prices solo self-funded `ZKR2` registration at `5,000` zatoshis
+Ironwood, prices solo self-funded `ZKR1` registration at `5,000` zatoshis
 (`40,000` zatoshis for an 8-action batch), and imposes a `50 ZEC` conventional
 fee per million spam keys plus one shielded proof per action. Whether
 miner-bypassed stuffing warrants any future consensus-level bound remains an
@@ -673,7 +673,7 @@ open operational question (see [Open Issues]).
 # Security Considerations
 
 * **Untrusted chain and HTTP inputs.** Publishers MUST treat all on-chain
-  `vOpaquePayloads` bytes as untrusted: malformed `"ZKR2"` trailing bytes,
+  `vOpaquePayloads` bytes as untrusted: malformed `"ZKR1"` trailing bytes,
   invalid FIPS 203 coefficients, and duplicates MUST be handled
   deterministically without aborting ingestion. Clients MUST cap HTTP response
   body sizes while streaming (`4 MiB` for maps, `45,056` bytes for setups,
@@ -734,7 +734,7 @@ The reference implementation includes deterministic test coverage for:
   [^opaque-payloads], plus single-payload authentication via sibling individual
   payload hashes.
 * FIPS 203 § 7.2 modulus boundary checks across all 1,024 coefficients
-  ($c = 3328$ accepted, $c = 3329$ rejected) and `ZKR2` (`0x00^28` trailer) /
+  ($c = 3328$ accepted, $c = 3329$ rejected) and `ZKR1` (`0x00^28` trailer) /
   prefix-free payment discovery action codecs.
 * Direct-addressed slot bijection across row (`4 -> 5`) and table
   (`20,479 -> 20,480`) boundaries, strict `0x00` negative-space padding,
@@ -748,19 +748,19 @@ Proposed status.
 # Open Issues
 
 * **Miner-bypassed PKI DRAM stuffing.** The flat `5` logical-action fee policy
-  in [^opaque-payloads] prices `ZKR2` registrations at `5,000` zatoshis per key
+  in [^opaque-payloads] prices `ZKR1` registrations at `5,000` zatoshis per key
   (`50 ZEC` per million spam keys) under conventional mempool policy, with zero
   extra consensus changes. Evaluate whether a colluding miner bypassing
   conventional fees poses a practical operational risk at deployment scale.
 * **Archival availability of pruned vOpaquePayloads entries.** Decide whether
-  `ZKR2` registrations remain in prunable `vOpaquePayloads` (relying on
+  `ZKR1` registrations remain in prunable `vOpaquePayloads` (relying on
   archival nodes and verified `"final"` table snapshots) or require a
   non-prunable on-chain facility.
 * **ZIP 316 Unified Address receiver typecode.** Assign a formal ZIP 316
   [^zip-0316] receiver typecode for the 79-byte short PQ receiver and define
   its interaction with legacy Ironwood receivers in the same Unified Address.
 * **PIR profile agility.** Specify how a future PIR profile or registration
-  version (`ZKR3`) activates at an explicit block height without invalidating
+  version (`ZKR2`) activates at an explicit block height without invalidating
   existing `"final"` v1 tables.
 
 
