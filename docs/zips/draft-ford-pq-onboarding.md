@@ -299,7 +299,7 @@ own shielded balance avoids introducing third-party operator trust boundaries.
 # Deployment
 
 `req-pqek` payment requests (and direct full-key hybrid addresses) require only
-wallet support for ZIP 321 [^zip-0321] and hybrid note encryption riding on
+wallet support for ZIP 321 [^zip-0321] and hybrid note encryption [^hybrid-mlkem1024] riding on
 Opaque Action Payloads for Ironwood [^opaque-payloads]; they work at outset
 with zero registry or PIR infrastructure. Self-funded `ZKR1` registration
 becomes usable once optional PKI Registry PIR (`/registry/v1`, [^pki-pir]) is
@@ -341,5 +341,7 @@ registration encoding are implemented in `ironwood-shared` in Draft PR #498 of
 [^zip-0324]: [ZIP 324: URI-Encapsulated Payments](zip-0324.rst)
 
 [^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+
+[^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](draft-ford-ironwood-hybrid-mlkem1024.md)
 
 [^pki-pir]: [Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)

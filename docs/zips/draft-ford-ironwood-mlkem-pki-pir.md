@@ -315,7 +315,7 @@ discovery spans on a fixed schedule independent of observed traffic.
 * Requiring PKI Registry PIR for base ML-KEM-1024 payments (direct full-key
   hybrid addresses and `req-pqek` URIs work without this registry).
 * Specifying the full hybrid note-encryption AEAD, outgoing viewing key
-  recovery format, or ZIP 316 Unified Address typecode assignment (listed in
+  recovery format (specified in [^hybrid-mlkem1024]), or ZIP 316 Unified Address typecode assignment (listed in
   [Open Issues]).
 * Specifying zero-balance onboarding URIs (`req-pqek`), sweepable gift links,
   or self-funded `ZKR1` registration workflows (specified in [^pq-onboarding]).
@@ -789,6 +789,8 @@ Proposed status.
 [^zip-2009]: [ZIP 2009: Reduce Marginal Fee to 1000 Zatoshis and Raise the Weight Ratio Cap to 10](zip-2009.md)
 
 [^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+
+[^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](draft-ford-ironwood-hybrid-mlkem1024.md)
 
 [^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration](draft-ford-pq-onboarding.md)
 

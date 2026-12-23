@@ -1,11 +1,12 @@
 # Ironwood ML-KEM-1024 PKI PIR & Payment Discovery
 
-Reference implementation of three companion draft ZIPs aligned with NU9 *Opaque Action
+Reference implementation of four companion draft ZIPs aligned with NU9 *Opaque Action
 Payloads for Ironwood* (fixed `1,600 B` `vOpaquePayloads`, no per-bundle length prefix, flat
 `5 LA/action` ZIP 317 fee) and engineered in TigerStyle:
 
 ## Specifications
 
+- [Draft ZIP — Hybrid ML-KEM-1024 Note Encryption for Ironwood](docs/zips/draft-ford-ironwood-hybrid-mlkem1024.md) ([PDF](docs/zips/draft-ford-ironwood-hybrid-mlkem1024.pdf)) — zero-PIR base protocol
 - [Draft ZIP — On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood](docs/zips/draft-ford-ironwood-mlkem-pki-pir.md) ([PDF](docs/zips/draft-ford-ironwood-mlkem-pki-pir.pdf))
 - [Draft ZIP — Private Payment Discovery PIR, Bucket-Row Segments, and Seed Recovery for Ironwood](docs/zips/draft-ford-ironwood-mlkem-payment-discovery-pir.md) ([PDF](docs/zips/draft-ford-ironwood-mlkem-payment-discovery-pir.pdf))
 - [Draft ZIP — Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration](docs/zips/draft-ford-pq-onboarding.md) ([PDF](docs/zips/draft-ford-pq-onboarding.pdf))
