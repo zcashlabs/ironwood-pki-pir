@@ -291,7 +291,7 @@ silently overwritten.
 * Replacing classical Ironwood note commitments, nullifiers, or zero-knowledge
   circuits.
 * Requiring PKI Registry PIR [^pki-pir] or Discovery PIR to send or receive
-  base ML-KEM-1024 payments.
+  base ML-KEM-1024 payments (specified in [^hybrid-mlkem1024]).
 * Providing consensus-enforced archival storage of `vOpaquePayloads` across
   pruned full nodes.
 * Providing a multi-server PIR protocol or hiding which span IDs a wallet polls.
@@ -718,5 +718,7 @@ The reference implementation includes deterministic test coverage for:
 [^zip-0333]: [ZIP 333: Account-Level Receiver Discovery](zip-0333.md)
 
 [^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+
+[^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](draft-ford-ironwood-hybrid-mlkem1024.md)
 
 [^pki-pir]: [Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)

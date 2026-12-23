@@ -35,6 +35,12 @@ build_zip_pdf() {
 }
 
 build_zip_pdf \
+    "$SCRIPT_DIR/draft-ford-ironwood-hybrid-mlkem1024.md" \
+    "$SCRIPT_DIR/draft-ford-ironwood-hybrid-mlkem1024.pdf" \
+    "Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood" \
+    "2026-12-23"
+
+build_zip_pdf \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-pki-pir.md" \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-pki-pir.pdf" \
     "Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood" \
@@ -52,4 +58,4 @@ build_zip_pdf \
     "Draft ZIP: Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration" \
     "2026-12-23"
 
-echo "Built all 3 ZIP PDFs in $SCRIPT_DIR"
+echo "Built all 4 ZIP PDFs in $SCRIPT_DIR"
