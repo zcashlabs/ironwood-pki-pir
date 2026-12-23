@@ -1,6 +1,7 @@
     ZIP: Unassigned
     Title: Hybrid ML-KEM-1024 Note Encryption for Ironwood
     Owners: Ryan Quinn Ford <ryan@zcashlabs.com>
+            Roman Akhtariev <roman@valargroup.dev>
     Status: Draft
     Category: Standards / Wallet / Ecosystem
     Created: 2026-12-23
@@ -841,7 +842,7 @@ against live regtest blocks:
 * `lightwallet-protocol`: branch `feat/ironwood-opaque-payloads` (`b3536328a0`)
 * `ztreamer`: branch `feat/ironwood-opaque-payloads` (`3767c8535a`)
 * `ironwood-hybrid-bench` (`crates/hybrid-direct`, zero PIR dependencies):
-  branch `feat/zakura-opaque-ztreamer` (`699a995986`)
+  branch `feat/zakura-opaque-ztreamer` (`87715c68ca`)
 * Live 30 fps Vizor demo (`feat/ironwood-direct-zakura-demo`, `a5d1e46ea`):
   `https://pir.fastz.cash/direct/`
 
