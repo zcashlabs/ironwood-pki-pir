@@ -230,11 +230,12 @@ anonymity assumption above.
 The scheme changes note encryption only. The following stay exposed.
 
 ECDH-only payments to a hybrid receiver stay exposed, whether made by a careless
-or hostile sender, or from a coinbase transaction, which cannot carry opaque
-payloads. A future discrete-logarithm adversary that knows the address computes
-its incoming viewing key and reads them. Refusing such a note (see [Receiving])
-does not hide it. A coinbase output also publishes the address it pays,
-because anyone can decrypt a shielded coinbase output with the all-zero
+or hostile sender, or from a coinbase transaction, which MUST NOT use hybrid
+ML-KEM note encryption (shielded coinbase outputs remain publicly recoverable
+under ZIP 213). A future discrete-logarithm adversary that knows the address
+computes its incoming viewing key and reads them. Refusing such a note (see
+[Receiving]) does not hide it. A coinbase output also publishes the address it
+pays, because anyone can decrypt a shielded coinbase output with the all-zero
 outgoing viewing key [^zip-0213]; mining to a hybrid receiver therefore gives
 such an adversary that scope's incoming viewing key without any other
 disclosure, and every refused note of that scope becomes readable. Hybrid notes
@@ -575,13 +576,24 @@ The following rules apply to a sender.
 * A sender MUST NOT encrypt the same note, with the same payload and context,
   more than once with different shared secrets (see
   [Outgoing cipher key and the fixed nonce]).
+* Bundle builders SHOULD bind each hybrid output's opaque payload directly to
+  its ML-KEM shared secret and `HybridContext` inside the builder output
+  object (preventing positional payload mismatches across action shuffling),
+  enforce a fresh throwaway ML-KEM-1024 generator for every non-hybrid and
+  filler action, and derive change outputs exclusively under internal scope
+  diversifier index `0` so wallet recovery from seed alone restores all
+  hybrid change notes.
 
-A coinbase transaction cannot contain an Ironwood opaque-payload bundle
-[^opaque-payloads]. A miner that pays a hybrid receiver's address from a
-coinbase transaction makes an ECDH-only payment. Anyone can decrypt a shielded
-coinbase output with the all-zero outgoing viewing key [^zip-0213], so such a
-payment also publishes the address, and with it, to a later discrete-logarithm
+A coinbase transaction MUST NOT use hybrid ML-KEM note encryption: shielded
+coinbase outputs remain ordinary ECDH outputs recoverable with the all-zero
+outgoing viewing key under ZIP 213 [^zip-0213], and wallets and transaction
+builders MUST reject hybrid outputs on coinbase builders. A miner that pays a
+hybrid receiver's address from a coinbase transaction makes an ECDH-only
+payment, which publishes the address and, to a later discrete-logarithm
 adversary, the incoming viewing key of that scope (see [What stays exposed]).
+If consensus permits an ordinary Variant 2 coinbase transaction carrying
+opaque payloads, its ordinary ECDH outputs remain exempt from ECDH-only
+refusal once coinbase status is verified from the full transaction.
 
 Under the conventional fee of Opaque Action Payloads for Ironwood
 [^opaque-payloads] and ZIP 317 [^zip-0317], each action of a 1,600-byte
@@ -615,17 +627,27 @@ transaction.
       `native_key` to attempt ordinary trial decryption (full or compact
       52-byte) with `ivk`, and keep the note it finds, if any.
 3. If ordinary trial decryption found a note:
-   * if the transaction is a coinbase transaction and the action has no opaque
-     payload, the note is credited;
+   * if the transaction is confirmed as a coinbase transaction from the full
+     transaction, the note is credited (whether the bundle is Variant 0 or a
+     consensus-valid ordinary Variant 2 coinbase);
    * otherwise it is a refused note.
 4. Otherwise the action holds nothing for this account.
 
 ML-KEM decapsulation does not fail: for a ciphertext not made for `dk` it
 returns an unrelated value (implicit rejection), and hybrid decryption then
-fails. A payload of another length is not this scheme's and is not
-decapsulated. A match found by compact trial decryption MUST be confirmed by
-fetching the full transaction and verifying the Poly1305 authentication tag and
-memo before the note is displayed as final or spent.
+fails. A distinction MUST be preserved between an absent payload (a Variant 0
+bundle) and a malformed payload (a Variant 2 payload whose length is not
+1,600 bytes): during full verification, a malformed payload MUST be rejected
+as malformed and MUST NOT be treated as an absent Variant 0 payload.
+
+Compact 52-byte trial decryption produces unauthenticated candidates only and
+MUST NOT credit spendable balance or grant a coinbase exemption solely from
+`CompactTx.index == 0`. Every compact candidate MUST be confirmed by fetching
+the full transaction, verifying its coinbase status and canonical mined
+height, and verifying the full ChaCha20-Poly1305 authentication tag and memo.
+If a compact 52-byte candidate fails full ChaCha20-Poly1305 authentication,
+the wallet MUST treat that as a terminal authentication failure and reject the
+candidate (neither crediting it nor displaying it as a refused ECDH-only note).
 
 Because every address of the hybrid full viewing key is a hybrid receiver, a
 note that only ordinary trial decryption opens is an ECDH-only payment to a
@@ -866,10 +888,13 @@ note is valid. Ignoring it would hide funds from the user. Crediting it would
 let a careless sender remove the protection the recipient asked for without the
 recipient noticing. Refusing it, showing it, and allowing a sweep keeps the
 funds reachable and makes the exposure visible. The coinbase exemption exists
-because a coinbase transaction cannot carry opaque payloads; it requires that
-the transaction be a coinbase transaction and that the action have no opaque
-payload, so an action of an opaque-payload bundle is never treated as a
-coinbase output.
+because shielded coinbase outputs MUST remain ordinary publicly recoverable
+ECDH outputs under ZIP 213 [^zip-0213] and cannot use hybrid ML-KEM note
+encryption. The exemption requires verifying genuine coinbase status on the
+full transaction (never from compact `tx.index == 0` alone), and applies
+equally to Variant 0 and any consensus-valid ordinary Variant 2 coinbase so
+that non-coinbase ECDH-only outputs remain refused while wallet builders forbid
+hybrid outputs on coinbase transactions.
 
 
 # Security Considerations
@@ -1046,7 +1071,7 @@ a sender derived from seed `[0x02]x32`:
 | Case | Value (zat) | `ZTxIdIrnPaylLeaf` | `cmx` | `epk` | Compact / Full / Recovery |
 | --- | ---: | --- | --- | --- | --- |
 | Fixed 1,600 B (`aux = [0xab]x32`) | 75,000 | `df9d30c6887322f7194412555c0fab912c9cfdce4b4fc13f4f58e7fde3240214` | `ecafd1b79f6f620f308571ffd7f96ea9537bd1be14768d6b28439bef02a3cf24` | `d558c1b9bea103ccd9bffcadcd3deb0cb712aed2bd00e30727b3f760b70e7f03` | `CreditedHybrid` (External) / `CreditedHybrid` (External) / Hybrid (full and leaf hash) |
-| Refused ECDH-only (1,600 B payload) | 12,345 | — | `19f97a49dba7754d973ee90b823665443d0e42cf4286e33ddaf0c97bf0e4c421` | `cc48d730a9cadf359decfde7fe52b5039a7d93981a32b84280ee8bd12b26489d` | `RefusedEcdhOnly` (non-spendable); coinbase without payload: `CreditedCoinbase` (spendable) |
+| Refused ECDH-only (1,600 B payload) | 12,345 | — | `19f97a49dba7754d973ee90b823665443d0e42cf4286e33ddaf0c97bf0e4c421` | `cc48d730a9cadf359decfde7fe52b5039a7d93981a32b84280ee8bd12b26489d` | `CandidateRefusedEcdhOnly` (unauthenticated) / `RefusedEcdhOnly` (non-spendable); confirmed coinbase: `CreditedCoinbase` (spendable) |
 
 Flipping the final byte of the fixed 1,600-byte payload causes both scanning
 and sender recovery to reject the action.
