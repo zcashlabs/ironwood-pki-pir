@@ -322,6 +322,11 @@ registration encoding are implemented in `ironwood-shared` in Draft PR #498 of
   for hardware-wallet and cross-wallet scanner routing.
 * **ZIP 324 PQ extension.** Coordinate with ZIP 324 [^zip-0324] editors on
   explicit post-quantum gift-link semantics and recovery states.
+* **Self-funded `ZKR1` change-output handling.** Specify how a wallet handles
+  leftover value when self-funding a dedicated shielded `ZKR1` registration
+  transaction without mixing a payment payload into the `ZKR1` bundle (for
+  example, pre-splitting an exact-value note, emitting a separate change
+  transaction, or burning bounded dust).
 
 
 # References

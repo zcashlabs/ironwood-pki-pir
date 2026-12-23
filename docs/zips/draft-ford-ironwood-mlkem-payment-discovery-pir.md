@@ -312,17 +312,21 @@ RegKD("Zakura Ironwood hybrid ML-KEM-1024 note delivery", seed, 65535)
 From $\underline{\mathsf{sk\_hybrid}}$, wallets derive the 64-byte FIPS 203
 `(d || z)` seed and `ovk_hybrid`:
 
-$$\underline{\mathsf{kem\_seed}} = \mathsf{BLAKE2b\text{-}512}(\text{"ZakuraIwHybKemSd"},\; \underline{\mathsf{sk\_hybrid}} \mathbin{\|} \mathsf{scope}_{\text{u8}} \mathbin{\|} \mathsf{diversifier\_index}_{\text{u32 LE}})$$
+In account-level mode (the canonical base profile matching
+`draft-ford-ironwood-hybrid-mlkem1024.md`, with one ML-KEM decapsulation per
+account across both external and internal scopes), wallets hash the exact
+32-byte $\underline{\mathsf{sk\_hybrid}}$ with no extra inputs:
+
+$$\underline{\mathsf{kem\_seed}} = \mathsf{BLAKE2b\text{-}512}(\text{"ZakuraIwHybKemSd"},\; \underline{\mathsf{sk\_hybrid}})$$
+
+In optional per-diversifier mode (for unlinkable diversified ML-KEM keys with
+Discovery PIR), wallets use the distinct personalization `"ZakuraIwDivKemSd"`
+and append each address's `(scope, diversifier_index)` where `scope` is `0`
+(external) or `1` (internal), aligned with ZIP 32 / ZIP 333 [^zip-0333]:
+
+$$\underline{\mathsf{kem\_seed\_div}} = \mathsf{BLAKE2b\text{-}512}(\text{"ZakuraIwDivKemSd"},\; \underline{\mathsf{sk\_hybrid}} \mathbin{\|} \mathsf{scope}_{\text{u8}} \mathbin{\|} \mathsf{diversifier\_index}_{\text{u32 LE}})$$
 
 $$\underline{\mathsf{ovk\_hybrid}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwHybOvk\_\_"},\; \underline{\mathsf{sk\_hybrid}})$$
-
-In **account-level mode** (minimal trial-decryption cost, one ML-KEM
-decapsulation per account across both external and internal scopes), wallets
-set `scope = 0` and `diversifier_index = 0` (matching the base
-`common-hybrid-mlkem` profile). In **optional per-diversifier mode** (for
-unlinkable diversified ML-KEM keys with Discovery PIR), wallets pass each
-address's `(scope, diversifier_index)` where `scope` is `0` (external) or `1`
-(internal), aligned with ZIP 32 / ZIP 333 [^zip-0333].
 
 Pass `d = kem_seed[0..32]` and `z = kem_seed[32..64]` to FIPS 203
 `ML-KEM.KeyGen_internal(d, z)` [^fips-203] to obtain
@@ -345,8 +349,10 @@ digest commitments without a list length prefix) with no cleartext type prefix:
 
 Every discovery publisher tracks each block's starting global Ironwood
 commitment-tree size `trees.ironwood.size` and advances `action_pos` across
-coinbase, Variant 0, and Variant 2 bundles in strict `(tx_index, action_index)`
-order. For each non-coinbase Variant 2 action:
+coinbase (including any consensus-valid ordinary Variant 2 coinbase, which is
+skipped without failing block ingestion), Variant 0, and Variant 2 bundles in
+strict `(tx_index, action_index)` order. For each non-coinbase Variant 2
+action:
 
 1. Reject any Variant 2 bundle whose action payload length is not `1,600` bytes.
 2. If `vOpaquePayloads[i][0..4] == "ZKR1"`, skip the action (still advancing
@@ -692,8 +698,17 @@ The reference implementation includes deterministic test coverage for:
 * **Prefix-free 1,600-byte payment payloads vs. ZKR1 magic.** Coordinate
   with [^opaque-payloads] on reserving `"ZKR1"` with `0x00^28` trailer versus
   explicit namespace separation as future opaque payload schemes emerge.
-* **ZIP 32 / ZIP 333 key-hierarchy alignment.** Finalize per-diversifier vs.
-  account-level `ZakuraIwHybKemSd` defaults and external/internal gap limits.
+* **ZIP 32 / ZIP 333 key-hierarchy alignment.** Finalize per-diversifier
+  (`"ZakuraIwDivKemSd"`) vs. account-level (`"ZakuraIwHybKemSd"`) defaults
+  and external/internal gap limits.
+* **Static first-contact `tag_0` reuse and `aux` uniformity.** Multiple
+  first-contact payments to the same receiver currently reuse a static 32-byte
+  `tag_0` inside `aux`, which breaks the base hybrid ZIP's assumption that
+  the trailing 32 auxiliary bytes are uniformly indistinguishable from random
+  filler. Evaluate candidate mitigations (such as per-payment blinded or
+  ephemeral discovery tags, or dedicated first-contact ratcheting derived
+  from sender-supplied randomness or an oblivious counter) before
+  standardization.
 * **Archival retention for vOpaquePayloads and "final" spans.** Coordinate
   minimum retention windows for indexers and cold-tier archival Discovery PIR
   hosts.

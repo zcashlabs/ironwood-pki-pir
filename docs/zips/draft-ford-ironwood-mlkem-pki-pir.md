@@ -385,9 +385,10 @@ lexicographical order of $\underline{\mathsf{D}}$ to avoid leaking submission
 arrival order.
 
 Publishers scan every non-coinbase Ironwood Variant 2 bundle starting at
-`activation_height` in canonical `(height, tx_index, action_index)` order and
-apply the following deterministic rules to each `1,600`-byte entry
-`vOpaquePayloads[i]`:
+`activation_height` in canonical `(height, tx_index, action_index)` order
+(skipping coinbase transactions cleanly without stalling block ingestion even
+if consensus accepts an ordinary Variant 2 coinbase) and apply the following
+deterministic rules to each `1,600`-byte entry `vOpaquePayloads[i]`:
 
 1. If `vOpaquePayloads[i]` does not begin with `"ZKR1"`, ignore it silently.
 2. If its first 4 bytes equal `"ZKR1"` and trailing bytes `1572..1600` are not
@@ -762,6 +763,10 @@ Proposed status.
 * **PIR profile agility.** Specify how a future PIR profile or registration
   version (`ZKR2`) activates at an explicit block height without invalidating
   existing `"final"` v1 tables.
+* **Self-funded `ZKR1` change-output privacy.** Coordinate with
+  [^pq-onboarding] on how wallets handle leftover value from a self-funded
+  shielded `ZKR1` registration transaction without mixing a payment payload
+  into a dedicated registration bundle or degrading payload uniformity.
 
 
 # References
