@@ -14,8 +14,8 @@ Payloads for Ironwood* (fixed `1,600 B` `vOpaquePayloads`, no per-bundle length 
 ## Workspace Layout
 
 - `crates/protocol` (`ironwood-pki-protocol`): Protocol constants, compile-time bounds,
-  ML-KEM-1024 FIPS 203 §7.2 validation (`1,024` coefficients `< 3,329`), NU9 per-action `ZKR2`
-  registration codec (`"ZKR2"(4) || ek(1,568) || 0x00^28` = `1,600 B`), prefix-free payment
+  ML-KEM-1024 FIPS 203 §7.2 validation (`1,024` coefficients `< 3,329`), NU9 per-action `ZKR1`
+  registration codec (`"ZKR1"(4) || ek(1,568) || 0x00^28` = `1,600 B`), prefix-free payment
   discovery codec (`1,600 B` `kem_ct(1,568) || tag(32)` payload / `1,768 B` `DiscoveryEntry` /
   `4` slots per `8,192 B` row + `1,120 B` zero pad), `ShortReceiver` (`79 B`), direct-addressed
   PKI `DataEntry` (`1,604 B`, `5` slots per `8,192 B` row + `172 B` zero pad = `20,480`
@@ -27,7 +27,7 @@ Payloads for Ironwood* (fixed `1,600 B` `vOpaquePayloads`, no per-bundle length 
 - `crates/pir` (`ironwood-pki-pir`): Native P8 `reinspiring` (`4,096 × 8,192 B`) table preparation
   and query evaluation, bounded HTTP query host (`/registry/v1`), and `O(1)` wallet client.
 - `crates/relay` (`ironwood-pki-relay`): ZIP 321 `req-pqek` URI codec (`2,091` Base64url chars)
-  and bounded non-custodial registration planning for `1..=8` sorted `ZKR2` NU9 Ironwood actions.
+  and bounded non-custodial registration planning for `1..=8` sorted `ZKR1` NU9 Ironwood actions.
 - `crates/discovery` (`ironwood-pki-discovery`): Outset direct ML-KEM-1024 trial decryption
   (fixed `1,600 B` payload), optional adaptive count-or-day span Payment Discovery PIR state
   machine (`2,048` actions or `3,456` blocks = 1 day, `lambda = 0.50`, `HARD_MAX = 2,377`,
