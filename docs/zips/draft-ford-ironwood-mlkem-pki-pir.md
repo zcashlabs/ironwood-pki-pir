@@ -3,7 +3,7 @@
     Owners: Ryan Quinn Ford <ryan@zcashlabs.com>
     Status: Draft
     Category: Standards / Wallet / Ecosystem
-    Created: 2026-12-15
+    Created: 2026-12-21
     License: MIT
 
 
@@ -78,16 +78,16 @@ Query host
 Companion onboarding specification
 
 : The companion draft ZIP specifying zero-balance payment requests
-  (`req-pqek`), sweepable payment links, and non-custodial benefactor
-  registration relays [^pq-onboarding].
+  (`req-pqek`), sweepable payment links, and self-funded `ZKR1` key
+  registration [^pq-onboarding].
 
 Companion payment discovery specification
 
-: The companion draft ZIP specifying the optional Payment Discovery PIR
-  wallet performance extension (`/discovery/v1`, prefix-free
-  `opaquePayloadLen = 1120` with `kem_ct || tag || hint` for outset trial
-  decryption compatibility), adaptive count-or-day spans, lossless per-span
-  overflow, deterministic ML-KEM-768 seed derivation, and offline seed
+: The companion draft ZIP specifying Payment Discovery PIR
+  (`ironwood-discovery-pir/v1`, `/discovery/v1`, prefix-free
+  `opaquePayloadLen = 1120` with `kem_ct || tag` for direct trial
+  decryption compatibility), `4k8` bucket-row segment tables, Enhance PIR
+  handoff, deterministic ML-KEM-768 seed derivation, and offline seed
   restoration [^payment-discovery].
 
 
@@ -128,8 +128,8 @@ Payloads for Ironwood [^opaque-payloads]:
   caching of public setup material for finalized tables.
 * **Companion Payment Discovery PIR (`/discovery/v1`).** Optional
   recipient-side ciphertext discovery over prefix-free
-  `opaquePayloadLen = 1120` payloads (`kem_ct(1088) || tag(16) || hint(16)`),
-  adaptive count-or-day spans, lossless overflow, deterministic diversified
+  `opaquePayloadLen = 1120` payloads (`kem_ct(1088) || tag(32)`),
+  `4k8` bucket-row segment tables, Enhance PIR handoff, deterministic
   ML-KEM-768 derivation, and offline seed recovery are specified in the
   companion Payment Discovery PIR ZIP [^payment-discovery].
 
@@ -315,7 +315,7 @@ discovery spans on a fixed schedule independent of observed traffic.
   recovery format, or ZIP 316 Unified Address typecode assignment (listed in
   [Open Issues]).
 * Specifying zero-balance onboarding URIs (`req-pqek`), sweepable gift links,
-  or benefactor relay intake (specified in [^pq-onboarding]).
+  or self-funded `ZKR1` registration workflows (specified in [^pq-onboarding]).
 * Prescribing internal publisher data structures, programming languages, or
   memory-allocation strategies beyond deterministic externally observable
   behavior.
@@ -568,13 +568,12 @@ and an independently trusted chain view $(h_{\text{tip}}, \underline{\mathsf{anc
 ## Companion Payment Discovery PIR (`/discovery/v1`)
 
 Optional recipient-side discovery of ML-KEM-768 ciphertexts over prefix-free
-`opaquePayloadLen = 1120` payloads (`kem_ct(1088) || tag(16) || hint(16)`),
-deterministic per-address ML-KEM keypair derivation from seed, adaptive
-count-or-day spans (`10,000` indexed actions or `3,456` blocks), lossless
-per-span overflow (`GET /discovery/v1/overflow/{session_id}`), trusted chain
-freshness verification, action-bound hybrid KDF, and offline/archival seed
-restoration are specified normatively in the companion Payment Discovery PIR
-ZIP [^payment-discovery].
+`opaquePayloadLen = 1120` payloads (`kem_ct(1088) || tag(32)`),
+deterministic ML-KEM keypair derivation from seed, adaptive count-or-day spans
+(`3,072` indexed actions or `3,456` blocks), `4k8` bucket-row segment tables,
+trusted map freshness verification, canonical `common-hybrid-mlkem` KDF,
+Enhance PIR handoff, and offline/archival seed restoration are specified
+normatively in the companion Payment Discovery PIR ZIP [^payment-discovery].
 
 PKI Registry PIR hosts MAY co-locate `/discovery/v1` endpoints alongside
 `/registry/v1`, sharing the same native P8 `reinspiring` engine and static
@@ -608,32 +607,18 @@ is 1,184 bytes, so seven entries cannot fit in an 8,192-byte row regardless
 ($7 \times 1184 = 8288 > 8192$). Both `ek`-only (1,220 bytes) and
 `(d, pk_d, ek)` (1,263 bytes) pack six entries per row. Publishing only `ek`
 therefore costs zero storage efficiency while keeping Pallas discrete-logarithm
-instances off-chain and allowing third-party benefactors to publish `ek`
-without learning the recipient's Ironwood receiver.
+instances off-chain and preventing public registry scrapers from learning
+payable receivers.
 
 ## Adaptive count-or-day Discovery PIR spans under ZIP 218
 
 Under ZIP 218 [^zip-0218], a block contains at most 330 Ironwood actions at a
 25-second target block spacing (3,456 blocks and 1,140,480 actions per day).
-Fixed-length epochs face a sharp trade-off: a 128-block epoch can receive up
-to 42,240 actions under block saturation (exceeding the 28,672 total slots of
-one 32 MiB P8 table), whereas a fixed 32-block epoch creates 108 mostly-empty
-tables per day (`506.8 GiB` of 30-day resident server RAM and `271 MB/mo` of
-mobile bandwidth per watched tag at 10,000 payments/day).
-
-Sealing each Discovery span adaptively at `10,000` accepted entries or `3,456`
-blocks (whichever occurs first at a block boundary) solves both regimes
-simultaneously without introducing publisher divergence:
-
-* **Low-to-moderate traffic (10,000 payments/day):** produces 1 span per day
-  (`4.69 GiB` of 30-day resident server RAM and `2.5 MB/mo` of mobile
-  bandwidth per watched tag—a ~100x reduction compared to fixed 32-block
-  epochs).
-* **Sustained ZIP 218 saturation (330 actions/block):** seals a new span every
-  31 blocks (`<= 10,329` accepted entries per span, an average of 2.52 entries
-  per 7-slot row), bounding table fill and row overflow identically to short
-  fixed epochs while preserving 100% deterministic chain-derived span
-  boundaries across independent publishers and reorgs.
+Sealing each Discovery span adaptively at `3,072` accepted entries or `3,456`
+blocks (whichever occurs first at a block boundary) keeps mean row load near
+`1` entry per row inside `4k8` bucket-row segment tables while preserving
+deterministic chain-derived span boundaries across independent publishers and
+reorgs.
 
 ## Unconditional tick publication and finality-aligned sealing
 
@@ -664,9 +649,9 @@ action, at ZIP 2009's 1,000-zatoshi marginal fee [^zip-2009]), a 1,188-byte
 By contrast, Payment Discovery PIR epochs are ephemeral and can be expired once
 old epochs fall outside the wallet sync window. Relying on ZIP 317 directly
 requires no additional consensus rule beyond Opaque Action Payloads for
-Ironwood, keeps honest benefactor sponsorship inexpensive (4 ZEC per 100,000
-users), and imposes a 40 ZEC conventional fee per million spam keys plus one
-shielded proof per action. Whether miner-bypassed stuffing warrants any future
+Ironwood, prices self-funded `ZKR1` registration at 4,000 zatoshis per key
+(4 ZEC per 100,000 users), and imposes a 40 ZEC conventional fee per million
+spam keys plus one shielded proof per action. Whether miner-bypassed stuffing warrants any future
 consensus-level bound remains an open operational question (see [Open Issues]).
 
 
@@ -711,13 +696,16 @@ receiver typecode is assigned.
 
 # Reference implementation
 
-A TigerStyle Rust reference workspace implementing `/registry/v1`,
-`/discovery/v1`, the benefactor relay, the NU9 `BLAKE2b-256` opaque payload
-digest, native P8 `reinspiring` HTTP hosts/clients, an end-to-end ML-KEM-768
-regtest wallet proof-of-concept, and a seeded deterministic simulation harness
-(VOPR) is maintained at:
+The PKI Registry (`/registry/v1`), Payment Discovery PIR (`/discovery/v1`,
+`ironwood-discovery-pir/v1`), NU9 `BLAKE2b-256` opaque payload commitments
+(`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, `0..=2,048 B`), native P8
+`reinspiring` HTTP hosts/clients, and `ironwood-shared/store` publication
+store are implemented as Draft PRs in `valargroup/wallet-pir`:
 
-* <https://github.com/zcashlabs/ironwood-pki-pir>
+* <https://github.com/valargroup/wallet-pir/pull/497> (`zakura-server-chain` NU9 decoding)
+* <https://github.com/valargroup/wallet-pir/pull/498> (`ironwood-shared` protocol and `store`)
+* <https://github.com/valargroup/wallet-pir/pull/499> (`ironwood-publisher` PKI and Discovery publisher)
+* <https://github.com/valargroup/wallet-pir/pull/500> (`pir-publisher` and `pir-query-server` host integration)
 
 
 # Test Vectors
@@ -783,6 +771,6 @@ Proposed status.
 
 [^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/valargroup/zips/blob/roman/mac/claude/ironwood-delivery-zip/zips/draft-valargroup-ironwood-delivery-field.md)
 
-[^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](draft-ford-pq-onboarding-and-benefactor-relays.md)
+[^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration](draft-ford-pq-onboarding.md)
 
-[^payment-discovery]: [Draft ZIP: Private Payment Discovery PIR, Lossless Overflow, and Seed Recovery for Ironwood](draft-ford-ironwood-mlkem-payment-discovery-pir.md)
+[^payment-discovery]: [Draft ZIP: Private Payment Discovery PIR, Bucket-Row Segments, and Seed Recovery for Ironwood](draft-ford-ironwood-mlkem-payment-discovery-pir.md)

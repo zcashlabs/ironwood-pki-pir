@@ -1,17 +1,17 @@
     ZIP: Unassigned
-    Title: Private Payment Discovery PIR, Lossless Overflow, and Seed Recovery for Ironwood
+    Title: Private Payment Discovery PIR, Bucket-Row Segments, and Seed Recovery for Ironwood
     Owners: Ryan Quinn Ford <ryan@zcashlabs.com>
     Status: Draft
     Category: Standards / Wallet / Ecosystem
-    Created: 2026-12-16
+    Created: 2026-12-21
     License: MIT
 
 
 # Terminology
 
-The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT", and "MAY" in this
-document are to be interpreted as described in BCP 14 [^BCP14] when, and only
-when, they appear in all capitals.
+The key words "MUST", "MUST NOT", "SHOULD", and "MAY" in this document are to
+be interpreted as described in BCP 14 [^BCP14] when, and only when, they appear
+in all capitals.
 
 The terms "Mainnet" and "Testnet" are to be interpreted as described in
 § 3.12 ‘Mainnet and Testnet’ of the Zcash Protocol Specification
@@ -34,36 +34,36 @@ unkeyed BLAKE2b digests of output length 32 and 64 bytes respectively with
 
 This document defines the following terms:
 
-Account KEM root
+Hybrid secret key
 
-: A 32-byte network-separated secret derived from an account's Ironwood root
-  secret and $\underline{\mathsf{genesis\_hash}}$, from which all diversified
-  ML-KEM-768 keypairs for that account are deterministically derived.
+: A 32-byte network-separated secret $\underline{\mathsf{sk\_hybrid}}$ derived
+  under the wallet's isolated ZIP 32 hybrid key subtree, from which ML-KEM-768
+  seeds and `ovk_hybrid` are deterministically derived.
 
 Discovery tag
 
-: A 16-byte (128-bit) pseudorandom tag carried in the trailing 32-byte
-  discovery metadata of an opaque payload so that the recipient can retrieve
-  its ML-KEM-768 ciphertext privately via PIR without blind trial decapsulation.
+: A 32-byte (256-bit) non-zero pseudorandom tag carried in the trailing 32 bytes
+  of a `1,120`-byte opaque payload so that the recipient can
+  retrieve its ciphertext and compact action fields privately via PIR without
+  scanning compact blocks or running blind trial decapsulation.
 
 Adaptive discovery span
 
 : A contiguous inclusive block range
-  $[\mathsf{start\_height}, \mathsf{end\_height}]$ indexed into one 32 MiB
-  Discovery PIR table and one companion lossless overflow list, sealed
-  deterministically when its total indexed action count reaches 10,000 or its
-  block length reaches 3,456 (one day at 25-second spacing).
+  $[\mathsf{start\_height}, \mathsf{end\_height}]$ indexed into deterministic
+  bucket-row segment tables (`4k8`, `4,096` rows of `8,192` bytes, `6` entries
+  per row), sealed when its total indexed action count reaches `3,072` or its
+  block length reaches `3,456` (one day at 25-second spacing).
 
-Overflow list
+Bucket-row segment
 
-: The canonical sequence of 1,132-byte `DiscoveryEntry` records whose target
-  PIR row already held 7 entries during span ingestion, committed by
-  `overflow_sha256` and served alongside the PIR table so zero payments are
-  ever lost to row collisions.
+: One `32 MiB` raw (`~160.17 MiB` prepared) native P8 `reinspiring` table
+  identified by `(bucket, segment, seed)` within an adaptive discovery span.
+  Every bucket contains between `1` and `8` segments; hits, misses, and dummy lookups emit identical query transcripts.
 
 Discovery publisher
 
-: Any party that derives deterministic Discovery PIR tables, overflow lists,
+: Any party that derives deterministic Discovery PIR bucket-row tables
   and `/discovery/v1/map` documents from canonical Zcash blocks without
   coordinating with other publishers.
 
@@ -73,60 +73,51 @@ Discovery publisher
 Adding ML-KEM-768 post-quantum confidentiality to *Ironwood pool* note
 encryption requires recipients to obtain a 1,088-byte ML-KEM-768 ciphertext
 $\underline{\mathsf{kem\_ct}}$ for each incoming payment before they can derive
-the symmetric note-encryption key and decrypt `encCiphertext`. Unlike classical
-elliptic-curve viewing keys, ML-KEM does not support key diversification across
-unlinkable addresses: a wallet with hundreds of independent addresses would
-otherwise have to run hundreds of ML-KEM decapsulations per on-chain action or
-leak its addresses to an indexing server. Furthermore, if a recipient is offline
-longer than a server's hot memory window or restores a wallet from a seed
-phrase, both deterministic keypair regeneration and lossless ciphertext
-availability are required to recover funds.
+the symmetric note-encryption key and decrypt `encCiphertext`. Base ML-KEM-768
+wallets that do not use PIR remain fully supported at outset via direct trial
+decapsulation of `vOpaquePayloads[i][0..1088]` from `1,088`-byte or
+`1,120`-byte opaque payloads. However, as shielded volume or per-wallet address
+counts grow, downloading compact blocks and opaque payloads for every action
+imposes heavy bandwidth and CPU costs—and recovering a sent note's memo without
+leaking interest requires avoiding plain `GetTransaction` fetches.
 
-This ZIP specifies an optional wallet-side Payment Discovery PIR performance
-extension (`/discovery/v1`), lossless overflow handling, deterministic
-diversified ML-KEM-768 keypair derivation, and offline seed recovery riding on
-Opaque Action Payloads for Ironwood [^opaque-payloads]. Base ML-KEM-768 wallets
-that do not implement PIR remain fully supported at outset via direct trial
-decapsulation of the leading 1,088 bytes of any `opaquePayloadLen = 1088` or
-`opaquePayloadLen = 1120` payload:
+This ZIP specifies Payment Discovery PIR (`ironwood-discovery-pir/v1`,
+`/discovery/v1`), deterministic ML-KEM-768 seed derivation aligned with
+`common-hybrid-mlkem`, and offline seed recovery riding on Opaque Action
+Payloads for Ironwood [^opaque-payloads]:
 
 * **Trial-decryption-compatible payload layout (`opaquePayloadLen = 1120`).**
-  Each opaque payload places the FIPS 203 ML-KEM-768 ciphertext first, followed
-  by 32 bytes of prefix-free discovery metadata:
-  `kem_ct(1088) || tag(16) || hint(16)`. Because `kem_ct` always occupies bytes
-  `0..1088`, non-PIR wallets can trial-decapsulate payments directly—even inside
-  mixed `1,120`-byte bundles—without implementing Discovery PIR. Non-payment
-  actions in the same bundle carry genuine throwaway ML-KEM-768 ciphertexts.
+  Each payment payload places the FIPS 203 ML-KEM-768 ciphertext first,
+  followed by a 32-byte prefix-free discovery tag:
+  `kem_ct(1088) || tag(32)`. Non-PIR wallets trial-decapsulate
+  bytes `0..1088` directly—even inside mixed `1,120`-byte bundles—without
+  implementing Discovery PIR. Non-payment actions carry genuine throwaway
+  ML-KEM-768 ciphertexts plus 32 random filler bytes.
+* **Self-contained `1,288`-byte `DiscoveryEntry` (zero compact blocks, zero
+  `GetTransaction`).** Each PIR slot packs the `1,120`-byte opaque payload,
+  chain coordinates `(height, tx_index, action_index)`, global Ironwood
+  commitment-tree position `action_pos`, and the `148`-byte compact action
+  prefix (`nullifier || cmx || ephemeral_key || encCiphertext[0..52]`). Clients
+  perform compact `52`-byte hybrid trial decryption locally and hand matched
+  `action_pos` values to `wallet-pir` Enhance PIR (`/enhance/v1/query`, `653 B`)
+  to retrieve full notes, memos, and `outCiphertext` privately—with zero
+  compact-block scans and zero `GetTransaction` calls.
+* **Bucket-row `4k8` segments.**
+  Spans partition entries into `n_buckets` power-of-two buckets (`1..=64`),
+  search placement seeds `0..64` for collision-free packing (`<= 6` entries per
+  row), and spill only colliding buckets deterministically into up to `8`
+  segments (`MAX_SEGMENTS = 8`). Duplicate tags remain intact in ordinal order; `epoch_id` is mixed into
+  placement; and hits, misses, and dummy lookups produce identical query counts.
+* **Canonical `common-hybrid-mlkem` KDF and NU9 payload commitments.** Uses
+  `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` (`0..=2,048 B`) and
+  `ironwood-hybrid-mlkem768-v1` personalizations (`ZakuraIwHybKemSd`,
+  `ZakuraIwHybOvk__`, `ZcashIwDlvHybCtx`, `ZcashIwDlvHybKDF`,
+  `ZcashIwDlvHybOck`), documenting both account-level derivation and optional
+  per-diversifier derivation.
 * **Independent of PKI Registry PIR.** Discovery PIR works identically whether
-  senders obtain $\underline{\mathsf{ek}}$ directly from a full-key hybrid
-  address / `req-pqek` URI (Phase 1, no registry required) or from a 79-byte
-  short PQ receiver via PKI Registry PIR (Phase 2) [^pki-pir].
-* **Deterministic diversified ML-KEM-768 derivation.** Network-separated
-  `BLAKE2b-256` / `BLAKE2b-512` derivation producing the 64-byte FIPS 203
-  `(d || z)` seed for `ML-KEM-768.KeyGen_internal` per `(scope, diversifier_index)`,
-  enabling full 24-word seed restoration of every address keypair and discovery
-  tag.
-* **First-contact and bilateral channel discovery tags.** Off-chain-bound
-  128-bit first-contact tags (`tag_0`) preventing chain observers holding
-  public $\underline{\mathsf{ek}}$ values from computing a recipient's
-  tag, plus ratcheted follow-up tags (`tag_c`) derived from the established
-  ML-KEM shared secret.
-* **Adaptive count-or-day span sealing.** Deterministic block-aligned spans
-  that seal at 10,000 total indexed actions or 3,456 blocks (one day at
-  ZIP 218's 25-second block spacing [^zip-0218]), reducing server RAM and
-  mobile scan bandwidth by roughly 100x at realistic volume while splitting
-  cleanly under sustained block saturation.
-* **Lossless bounded per-span overflow (`GET /discovery/v1/overflow/{session_id}`).**
-  Counting overflow toward the 10,000-action seal threshold bounds every span's
-  overflow list to at most 10,329 entries even under single-tag flood spam,
-  while ensuring zero legitimate payments are ever dropped by 7-slot row
-  collisions.
-* **Authenticated retrieval, action-bound hybrid KDF, and cold-tier recovery.**
-  Trusted chain freshness checks on `/discovery/v1/map`, single-payload
-  authentication against the bundle's opaque payload digest, hybrid note-key
-  derivation binding full `vOpaquePayloads[i]` bytes, and cold archival PIR plus
-  archival full-node trial-decryption recovery for long-offline and
-  seed-restoring wallets.
+  senders obtain $\underline{\mathsf{ek}}$ from a full-key hybrid address /
+  `req-pqek` URI (Phase 1) or from a 79-byte short PQ receiver via PKI Registry
+  PIR (Phase 2) [^pki-pir].
 
 This ZIP does not change Zcash consensus rules or the Ironwood circuit.
 
@@ -135,39 +126,38 @@ This ZIP does not change Zcash consensus rules or the Ironwood circuit.
 
 Post-quantum note confidentiality works at outset without any PIR
 infrastructure: a wallet can publish its full encapsulation key in its address
-and directly trial-decapsulate every on-chain ML-KEM-768 ciphertext. However,
-scaling post-quantum receipt to mobile light wallets and multi-address accounts
-introduces four performance and recovery challenges that this optional
-extension addresses:
+and directly trial-decapsulate every on-chain ML-KEM-768 ciphertext. Scaling
+post-quantum receipt to mobile light wallets and multi-address accounts poses
+four design challenges:
 
-1. **Standard ML-KEM cannot be diversified, and naive scanning is bandwidth-heavy.**
-   In Sapling and Orchard, a single incoming viewing key `ivk` trial-decrypts
-   payments sent to any number of unlinkable diversified addresses `(d, pk_d)`.
-   Standard FIPS 203 ML-KEM-768 has no analogous viewing key: unlinkable
-   addresses require independent `(dk_i, ek_i)` keypairs. Even with a single
-   key, downloading every `1,120`-byte opaque payload imposes up to `1.45 GB/day`
-   under ZIP 218 saturation; with multiple active keys, blind trial
-   decapsulation also scales linearly in wallet address count.
-2. **Fixed short epochs fail at 25-second block spacing.** Under ZIP 218
-   [^zip-0218], 330 Ironwood actions per block can occur every 25 seconds
-   (3,456 blocks per day). A fixed 32-block epoch avoids table saturation under
-   worst-case spam, but creates 108 mostly-empty 32 MiB tables per day
-   (`506.8 GiB` of 30-day resident server RAM and `271 MB/mo` of mobile
-   bandwidth per watched tag at 10,000 payments/day). Adaptive count-or-day
-   sealing collapses both costs by ~100x while preserving full saturation
-   headroom.
-3. **Lossless discovery is mandatory for payment safety.** Dropping the 8th
-   entry when 8 actions hash into one 7-slot PIR row would allow birthday
-   collisions—or an adversary targeting a victim's `first_contact_tag`—to make
-   valid on-chain payments invisible to PIR clients. A deterministic,
-   content-addressed per-span overflow list eliminates payment loss completely.
-4. **Offline and seed-restoring wallets cannot fall back to classical ECDH-only
-   trial decryption.** Because hybrid note encryption mixes `ml_kem_ss` into the
-   symmetric note key, `encCiphertext` is unrecoverable without `kem_ct` from
-   `vOpaquePayloads`. Seed recovery therefore requires deterministic derivation
-   of every diversified `(dk_i, ek_i)` together with either archival Discovery
-   PIR spans or direct ML-KEM trial decapsulation against an unpruned archival
-   node retaining `vOpaquePayloads`.
+1. **Zero compact-block downloads and zero `GetTransaction` leakage.** Fetching
+   `1,120`-byte opaque payloads plus `148`-byte compact actions for every
+   on-chain action imposes up to `1.45 GB/day` under ZIP 218 saturation. Even
+   after a discovery match, calling `GetTransaction` reveals which exact
+   transaction belongs to the wallet. Packing `action_pos` and the `148`-byte
+   compact prefix directly inside each `1,288`-byte `DiscoveryEntry` eliminates
+   both compact-block scanning and `GetTransaction`: wallets hand matched
+   `action_pos` values to `wallet-pir` Enhance PIR (`/enhance/v1/query`),
+   recover mixed-transaction ids via Transparent Txid Display PIR when needed,
+   and resolve spend state/witnesses via Nullifier PIR or on-demand witness
+   queries.
+2. **Eliminating public overflow lists and collision metadata leakage.**
+   A single-table `7`-slot overflow design forces every wallet to download a
+   public overflow file that grows to `~11 MiB` under targeted single-tag
+   flooding. Using `4k8` bucket-row segment tables (`n_buckets <= 64`, `MAX_SEEDS = 64`,
+   `MAX_SEGMENTS = 8`), every valid entry—including duplicate tags in canonical
+   order—lives inside uniform `4,096 x 8,192 B` PIR tables.
+3. **Adaptive sealing at 25-second block spacing.** Under ZIP 218 [^zip-0218],
+   330 Ironwood actions per block can occur every 25 seconds (`3,456`
+   blocks/day). Sealing spans at `3,072` indexed actions (75% of one
+   `4,096`-row table at mean load `1` entry/row) or `3,456` blocks keeps
+   low-traffic overhead to one span per day while splitting cleanly under
+   sustained saturation.
+4. **Offline and seed-restoring wallets.** Because hybrid note encryption binds
+   the ML-KEM shared secret into the note key, `encCiphertext` cannot be
+   decrypted without `kem_ct`. Deterministic key derivation plus archival
+   `"final"` Discovery PIR spans (or direct ML-KEM trial decapsulation over an
+   archival full node) guarantee complete seed recovery.
 
 
 # Threat Model
@@ -175,59 +165,56 @@ extension addresses:
 ## Adversaries
 
 * A *curious or malicious discovery query host* observes all incoming PIR
-  requests, setup fetches, overflow fetches, timing, and client IP addresses,
-  and may attempt to withhold spans, replay stale maps, serve tampered rows or
-  overflow bytes, or induce retries.
+  requests, setup fetches, timing, and client IP addresses, and may attempt to
+  withhold spans, replay stale maps, serve tampered rows, or induce retries.
 * A *passive chain observer* archives every on-chain transaction, any public
   `ZKR1` encapsulation key from [^pki-pir], and every `opaquePayloadLen = 1120`
-  opaque payload, and may hold a future cryptographically relevant
-  quantum computer (CRQC) capable of breaking Pallas discrete logarithms.
-* A *spam or targeted-collision adversary* pays transaction fees to flood a
-  single discovery tag or random tags with `opaquePayloadLen = 1120` actions to
-  trigger row overflows, inflate overflow lists, or exhaust publisher RAM.
-* A *sender-side or network reorg adversary* triggers chain reorganizations up
-  to full-node rollback limits or copies a valid `vOpaquePayloads[i]` entry into an
-  unrelated transaction action.
+  opaque payload, and may hold a future cryptographically relevant quantum
+  computer (CRQC) capable of breaking Pallas discrete logarithms.
+* A *spam or targeted-collision adversary* pays transaction fees to flood one
+  discovery tag or random tags with `opaquePayloadLen = 1120` actions to force
+  bucket segmentation or increase span count.
+* A *network reorg or copy-paste adversary* triggers reorganizations up to node
+  finality depth or copies a valid `vOpaquePayloads[i]` entry into an unrelated
+  transaction action.
 
 ## What this protocol guarantees
 
 * **Private single-server retrieval:** Under the security of the native P8
   `reinspiring` PIR scheme, a query host cannot determine which of the 4,096
-  rows in a span a client queried.
-* **Zero dropped payments:** Every on-chain `opaquePayloadLen = 1120` discovery
-  action in a span is retrievable either in its deterministic 7-slot PIR row or
-  in the span's authenticated overflow list, even under adversarial single-tag
-  flooding.
-* **Bounded overflow under spam:** Counting both PIR-placed and overflowed
-  actions toward the 10,000-action span seal threshold bounds every span's
-  overflow list to at most 10,329 entries (~11.1 MiB) regardless of attacker
-  tag distribution.
+  rows in a `(bucket, segment)` table a client queried.
+* **Uniform hit/miss transcripts with zero overflow list:** Every client scans
+  all segments in its bucket (issuing one query per segment and sending dummy
+  lookups to preserve equal query counts when desired). Hits, misses, and
+  duplicate-tag floods reveal no overflow fetch and no extra round-trip.
+* **Zero `GetTransaction` metadata leak on matches:** Matching entries already
+  contain `action_pos`, `nullifier`, `cmx`, `ephemeral_key`, and
+  `encCiphertext[0..52]`. Full note/memo/outCiphertext recovery proceeds via
+  `wallet-pir` Enhance PIR (`/enhance/v1/query`, `653 B`), never raw
+  `GetTransaction`.
+* **Cross-span unlinkability:** Mixing `epoch_id` into the placement hash
+  ensures that polling the same `tag` across different spans maps to unrelated
+  buckets and row indices.
 * **Deterministic cross-publisher agreement:** Independent publishers following
-  canonical Zcash blocks derive byte-identical PIR tables, overflow payloads,
-  `running_hash` commitments, and `session_id` values with zero coordination.
-* **Complete seed recoverability and direct trial-decryption compatibility:**
-  Given the account seed and access to either cold archival `"final"` Discovery
-  PIR spans or an unpruned archival full node retaining `vOpaquePayloads`, a
-  restored wallet recovers every diversified ML-KEM keypair, discovery tag, and
-  incoming payment—and any non-PIR wallet can trial-decapsulate
-  `vOpaquePayloads[i][0..1088]` directly.
+  canonical Zcash blocks derive byte-identical segment tables, `running_hash`
+  commitments, and `session_id` values with zero coordination.
 
 ## What this protocol does not guarantee
 
 * **Network-layer anonymity:** A query host observes client IP addresses, query
-  counts, timing, and which span IDs a client polls. Wallets SHOULD use Tor or
-  an equivalent anonymizing transport and SHOULD batch/pad polling schedules.
+  counts, timing, and which span/segment IDs a client polls. Wallets SHOULD
+  use Tor or an equivalent anonymizing transport and SHOULD batch/pad polling
+  schedules.
 * **Protection against an adversary holding the recipient's full public
   address:** Anyone who obtains the complete receiver
-  $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}}, \underline{\mathsf{D}})$
-  can compute `tag_0` and observe first-contact payment actions directed to
-  that address. Subsequent payments using bilateral `tag_c` ($c \ge 1$) are
+  $(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}}, \underline{\mathsf{D}})$
+  can compute `tag_0` and observe first-contact actions directed to that
+  address. Subsequent payments using bilateral `tag_c` ($c \ge 1$) are
   unlinkable to third parties.
-* **Availability if all archival copies of `vOpaquePayloads` are pruned:** If every
-  full node prunes `vOpaquePayloads` for an historical block and no archival
-  Discovery PIR host retains the corresponding `"final"` span, recipients who
-  were offline during that window cannot recover the affected `kem_ct` from the
-  chain alone (see [Offline recovery, archival retention, and seed restoration]).
+* **Availability if all archival copies of `vOpaquePayloads` are pruned:** If
+  every full node and archival Discovery PIR host discards historical
+  `vOpaquePayloads` data, wallets that were offline throughout that window
+  cannot recover the affected `kem_ct` from the chain alone.
 
 
 # Privacy Implications
@@ -235,73 +222,69 @@ extension addresses:
 ## First-contact tag binding
 
 Because encapsulation keys $\underline{\mathsf{ek}}$ may be published on-chain
-by [^pki-pir] (or shared across public channels), deriving a first-contact tag
-solely from $\underline{\mathsf{ek}}$ or $\underline{\mathsf{D}}$ would let any
-passive chain observer precompute every registered user's tag and link all
-first-contact payments to their registrations. Binding the off-chain Ironwood
-receiver $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ into `tag_0`
-ensures that chain observers who never received the recipient's out-of-band
-address cannot compute `tag_0`.
+by [^pki-pir], deriving a first-contact tag solely from
+$\underline{\mathsf{ek}}$ or $\underline{\mathsf{D}}$ would allow passive
+observers to link first-contact payments to registrations. Binding the
+off-chain Ironwood receiver $(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}})$
+into `tag_0` prevents chain observers who lack the recipient's out-of-band
+address from computing `tag_0`.
 
 ## Equal-length bundles and genuine throwaway dummies
 
 Under [^opaque-payloads], every action in an Ironwood bundle shares one
 `opaquePayloadLen`. Because uniform random bytes are statistically
-distinguishable from genuine ML-KEM-768 ciphertexts (total variation distance
-$\ge 0.80$ due to compression modulo $q = 3329$), non-payment actions such as
-change outputs or legacy outputs in a bundle MUST carry genuine ML-KEM-768
-ciphertexts encapsulated to fresh throwaway keys, followed by 32 random bytes
-of trailing filler when `opaquePayloadLen = 1120`.
+distinguishable from genuine ML-KEM-768 ciphertexts due to compression modulo
+$q = 3329$, non-payment actions such as change outputs or legacy outputs in a
+bundle MUST carry genuine ML-KEM-768 ciphertexts encapsulated to fresh
+throwaway keys, followed by 32 random filler bytes when
+`opaquePayloadLen = 1120`.
 
-## Overflow list privacy
+## Prefix-free uniform payloads and shared anonymity set
 
-When `overflow_count > 0` for a span, every wallet scanning that span downloads
-the exact same public overflow payload (identical bytes for all clients,
-typically 0 bytes under low traffic or ~17 KB at 10,000 random entries), so
-downloading the overflow list reveals nothing about which tag a wallet is
-seeking.
+Aligned with [^opaque-payloads], payment payloads carry no cleartext magic
+prefix: every `opaquePayloadLen = 1120` entry consists solely of
+`kem_ct(1088) || tag(32)`. Placing `kem_ct` at byte offset `0` lets
+non-PIR wallets trial-decapsulate `vOpaquePayloads[i][0..1088]` identically
+across both `1,088`-byte and `1,120`-byte bundles. Under the 500-byte fee unit
+of [^opaque-payloads], `1,088` and `1,120` bytes incur the same fee (`4`
+logical actions per Action), allowing PIR and non-PIR payments to share one
+`1,120`-byte anonymity set. Optional `ZKR1` registrations use
+`opaquePayloadLen = 1188` [^pki-pir], so discovery indexers select payment
+payloads cleanly by length (`opaquePayloadLen == 1120`).
 
-## Prefix-free uniform payloads and shared anonymity set with non-PIR wallets
+## Scope-salted placement and duplicate-tag preservation
 
-Aligned with the wallet guidance of [^opaque-payloads], payment payloads carry
-no cleartext magic prefix: every `opaquePayloadLen = 1120` entry consists
-solely of `kem_ct(1088) || tag(16) || hint(16)`. Placing `kem_ct` at byte
-offset `0` lets non-PIR wallets trial-decapsulate `vOpaquePayloads[i][0..1088]`
-identically across both `1,088`-byte and `1,120`-byte bundles. Furthermore,
-under the 500-byte fee unit of [^opaque-payloads], `1,088` and `1,120` bytes
-carry the exact same fee (`4` logical actions per Action), allowing non-PIR
-wallets to pad trailing bytes `1088..1120` with random filler so PIR and
-non-PIR payments share one `1,120`-byte anonymity set. Because optional `ZKR1`
-registrations use `opaquePayloadLen = 1188` [^pki-pir], discovery indexers
-select payment payloads cleanly by length (`opaquePayloadLen == 1120`) without
-trial-parsing. Whether a future version should add an explicit namespace prefix
-remains listed in [Open Issues].
+Because `epoch_id` enters `zcash/ironwood/discovery/v1/place\0`, a repeated
+`tag` (such as a public donation address `tag_0`) maps to unrelated buckets
+and rows in each span, preventing bucket-correlation across spans. All
+duplicate-tag entries are preserved in strictly non-decreasing
+`(height, tx_index, action_index)` order so zero legitimate payments are
+silently overwritten.
 
 
 # Requirements
 
-1. **Deterministic derivation:** A wallet restored solely from its seed phrase
-   and network identifier MUST regenerate the exact same `(dk_i, ek_i)`
-   keypairs and `first_contact_tag` values for every `(scope, diversifier_index)`.
+1. **Deterministic derivation:** A wallet restored from its seed phrase and
+   network identifier MUST regenerate the exact same ML-KEM-768 keypairs,
+   `ovk_hybrid`, and discovery tags.
 2. **Trial-decryption compatibility at outset:** Placing `kem_ct` at bytes
-   `0..1088` MUST allow base ML-KEM-768 wallets without Discovery PIR to
-   trial-decapsulate `opaquePayloadLen = 1120` payloads directly, including in
-   mixed bundles paying both PIR and non-PIR recipients.
-3. **Adaptive deterministic spans:** Independent discovery publishers MUST
-   seal spans strictly at block boundaries using only canonical chain data,
-   achieving `<= 1` table/day at low volume and `<= 10,329` indexed actions per
-   table under ZIP 218 block saturation.
-4. **Lossless retrieval:** No on-chain `opaquePayloadLen = 1120` payment action
-   may be silently dropped due to row collisions; PIR plus the span's
-   authenticated overflow list MUST return every matching entry.
-5. **Fail-closed untrusted I/O:** Publishers and clients MUST bound all
-   streamed HTTP responses, verify `X-Map-Sha256`, `public_sha256`,
-   `overflow_sha256`, strict `0x00` PIR row padding, and trusted chain
+   `0..1088` MUST allow non-PIR wallets to trial-decapsulate
+   `opaquePayloadLen = 1120` payloads directly, including inside mixed bundles.
+3. **Self-contained entries:** Every `1,288`-byte `DiscoveryEntry`
+   MUST carry `action_pos`, `nullifier`, `cmx`, `ephemeral_key`, and
+   `encCiphertext[0..52]` so wallets execute zero compact-block scans and zero
+   `GetTransaction` calls on matches.
+4. **Fixed bucket-row segments:** Publishers MUST place every valid entry into
+   deterministic `4k8` bucket-row segment tables (`MAX_BUCKETS = 64`,
+   `MAX_SEEDS = 64`, `MAX_SEGMENTS = 8`), failing closed rather than dropping
+   an entry if a bucket exceeds `8` segments.
+5. **Fail-closed untrusted I/O:** Publishers and clients MUST bound HTTP
+   response sizes, verify `X-Map-Sha256`, `public_sha256`, strict `0x00` PIR
+   row padding, canonical `(bucket, segment)` contiguity, and trusted chain
    freshness without panicking.
-6. **Action-bound hybrid decryption:** Recipients MUST bind the full
-   `vOpaquePayloads[i]` bytes, `ephemeralKey`, `cmx`, `ecdh_ss`, and `ml_kem_ss`
-   into hybrid note-key derivation so misdelivered or copied payloads fail
-   decryption.
+6. **Canonical `common-hybrid-mlkem` KDF:** Note-key and outgoing-cipher-key
+   derivation MUST bind `ZTxIdIrnPaylLeaf` (`leaf_hash`) and `context_hash`
+   using the exact `ironwood-hybrid-mlkem768-v1` personalizations.
 
 
 # Non-requirements
@@ -311,7 +294,7 @@ remains listed in [Open Issues].
 * Requiring PKI Registry PIR [^pki-pir] or Discovery PIR to send or receive
   base ML-KEM-768 payments.
 * Providing consensus-enforced archival storage of `vOpaquePayloads` across
-  all pruned full nodes.
+  pruned full nodes.
 * Providing a multi-server PIR protocol or hiding which span IDs a wallet polls.
 
 
@@ -319,93 +302,61 @@ remains listed in [Open Issues].
 
 ## Deterministic ML-KEM-768 keypair derivation from seed
 
-To guarantee lossless 24-word seed recovery across independent per-address
-ML-KEM-768 keypairs, wallets MUST derive each address's FIPS 203 ML-KEM-768
-seed deterministically from the account's Ironwood root secret and network
-genesis hash.
+To stay aligned with `common-hybrid-mlkem` (`ironwood-hybrid-mlkem768-v1`),
+wallets derive the 64-byte FIPS 203 `(d || z)` seed and `ovk_hybrid` from the
+isolated ZIP 32 hybrid secret $\underline{\mathsf{sk\_hybrid}}$:
 
-### Account KEM root
+$$\underline{\mathsf{kem\_seed}} = \mathsf{BLAKE2b\text{-}512}(\text{"ZakuraIwHybKemSd"},\; \underline{\mathsf{sk\_hybrid}} \mathbin{\|} \mathsf{scope}_{\text{u8}} \mathbin{\|} \mathsf{diversifier\_index}_{\text{u32 LE}})$$
 
-Given a 32-byte account-level Ironwood root secret $\underline{\mathsf{sk\_acct}}$
-(derived from the wallet seed under ZIP 32 account derivation) and the 32-byte
-network $\underline{\mathsf{genesis\_hash}}$ in protocol byte order:
+$$\underline{\mathsf{ovk\_hybrid}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwHybOvk\_\_"},\; \underline{\mathsf{sk\_hybrid}})$$
 
-$$\underline{\mathsf{kem\_root}} = \mathsf{BLAKE2b\text{-}256}(\text{"Zcash\_Irn\_KEMRot"},\; \underline{\mathsf{sk\_acct}} \mathbin{\|} \underline{\mathsf{genesis\_hash}})$$
+In **account-level mode** (minimal trial-decryption cost, one ML-KEM
+decapsulation per account across both external and internal scopes), wallets
+set `scope = 0` and `diversifier_index = 0` (matching the base
+`common-hybrid-mlkem` profile). In **optional per-diversifier mode** (for
+unlinkable diversified ML-KEM keys with Discovery PIR), wallets pass each
+address's `(scope, diversifier_index)` where `scope` is `0` (external) or `1`
+(internal), aligned with ZIP 32 / ZIP 333 [^zip-0333].
 
-Including $\underline{\mathsf{genesis\_hash}}$ guarantees that Mainnet, Testnet,
-and Regtest wallets derived from the same seed never share ML-KEM keypairs.
-
-### Per-address FIPS 203 seed `(d || z)`
-
-Define the 1-byte address scope $\mathsf{scope} \in \{0, 1\}$, where `0` denotes
-external receiving addresses and `1` denotes internal (change/private) addresses,
-aligned with ZIP 32 / ZIP 333 [^zip-0333]. For a 32-bit unsigned
-$\mathsf{diversifier\_index}$ corresponding to the Ironwood diversified
-receiver $(\underline{\mathsf{d}}_i, \underline{\mathsf{pk\_d}}_i)$:
-
-$$\underline{\mathsf{kem\_seed}}_i = \mathsf{BLAKE2b\text{-}512}(\text{"Zcash\_Irn\_KEMKey"},\; \underline{\mathsf{kem\_root}} \mathbin{\|} \mathsf{scope}_{\text{u8}} \mathbin{\|} \mathsf{diversifier\_index}_{\text{u32 LE}})$$
-
-Wallets MUST pass the 64-byte $\underline{\mathsf{kem\_seed}}_i$ as
-$d = \underline{\mathsf{kem\_seed}}_i[0..32]$ and
-$z = \underline{\mathsf{kem\_seed}}_i[32..64]$ to FIPS 203
-`ML-KEM.KeyGen_internal(d, z)` [^fips-203] to obtain the exact 1,184-byte
-encapsulation key $\underline{\mathsf{ek}}_i$ and corresponding decapsulation
-key $\underline{\mathsf{dk}}_i$.
-
-Wallets MUST NOT persist raw random ML-KEM keypairs without seed derivation
-for any address intended to be recoverable from a seed phrase.
+Pass `d = kem_seed[0..32]` and `z = kem_seed[32..64]` to FIPS 203
+`ML-KEM.KeyGen_internal(d, z)` [^fips-203] to obtain $(\underline{\mathsf{ek}}, \underline{\mathsf{dk}})$.
+Wallets MUST NOT persist raw random ML-KEM keypairs without seed derivation for
+any seed-recoverable address.
 
 ## On-chain opaque payload encoding (`opaquePayloadLen = 1120`)
 
 Discovery-enabled payment actions ride in the NU9 Ironwood opaque payload
-vector `vOpaquePayloads` [^opaque-payloads] with `opaquePayloadLen = 1120` and
-no cleartext type prefix. Placing `kem_ct` first preserves direct trial
-decapsulation for base ML-KEM-768 wallets that do not implement Discovery PIR:
+vector `vOpaquePayloads` [^opaque-payloads] (`0..=2,048` bytes consensus range,
+`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` digest commitments)
+with `opaquePayloadLen = 1120` and no cleartext type prefix:
 
 | Offset | Field | Length (bytes) | Encoding |
 | --- | --- | ---: | --- |
 | `0..1088` | `kem_ct` | 1,088 | FIPS 203 ML-KEM-768 ciphertext |
-| `1088..1104` | `tag` | 16 | 128-bit discovery tag (`DiscoveryTag`, first 16 B of discovery metadata) |
-| `1104..1120` | `hint` | 16 | 128-bit encrypted note/recovery hint (last 16 B of discovery metadata) |
+| `1088..1120` | `tag` | 32 | Non-zero 256-bit discovery tag (`DiscoveryTag`) |
 | **Total** | | **1,120** | Exact action `vOpaquePayloads[i]` length |
 
-Base ML-KEM-768 wallets without Discovery PIR scan any bundle with
-`opaquePayloadLen = 1088` or `opaquePayloadLen = 1120` by decapsulating
-`vOpaquePayloads[i][0..1088]`, binding the full `vOpaquePayloads[i]` bytes into
-the hybrid note-key KDF below, and ignoring any trailing 32-byte metadata. When
-a sender pays a non-PIR recipient inside a `1,120`-byte bundle, the sender
-fills `vOpaquePayloads[i][1088..1120]` with 32 fresh random bytes.
+Every discovery publisher tracks each block's starting global Ironwood
+commitment-tree size `trees.ironwood.size` and advances `action_pos` across
+coinbase, Variant 0, and Variant 2 bundles in strict `(tx_index, action_index)`
+order. For each non-coinbase Variant 2 action:
 
-Every discovery publisher scans all non-coinbase transactions in each canonical
-block from `activation_height` onward in strict `(tx_index, action_index)`
-order:
-
-1. If `len(vOpaquePayloads[i]) != 1120`, ignore the action silently (this
-   includes `1,088`-byte base-only bundles, `1,188`-byte `"ZKR1"` registration
-   actions, and empty opaque payload bundles).
-2. Extract `kem_ct = vOpaquePayloads[i][0..1088]`,
-   `tag = vOpaquePayloads[i][1088..1104]`, and
-   `hint = vOpaquePayloads[i][1104..1120]`, and construct the 1,132-byte
-   `DiscoveryEntry` by stamping `(height, tx_index, action_index)`. If all
-   1,132 bytes are zero (impossible for any valid `height >= 1` or non-zero
-   field), count as malformed and skip.
-3. Otherwise index the entry into the active adaptive discovery span.
-
-Non-payment actions (such as change outputs, legacy-recipient outputs, or
-padding actions) in the same equal-length `opaquePayloadLen = 1120` Ironwood
-bundle MUST carry a genuine ML-KEM-768 ciphertext encapsulated to a fresh
-throwaway keypair followed by 32 fresh random bytes (`tag` and `hint`).
+1. If `len(vOpaquePayloads[i]) != 1120`, ignore the action silently (still
+   advancing `action_pos`).
+2. Reject all-zero `tag` (ensuring no valid occupied slot can collide with an
+   empty all-zero slot).
+3. Extract `kem_ct`, `tag`, `(height, tx_index, action_index)`, global
+   `action_pos`, `nullifier`, `cmx`, `ephemeral_key`, and
+   `encCiphertext[0..52]` into a `1,288`-byte `DiscoveryEntry`.
 
 ## Discovery tag derivation
 
 ### First-contact tag (`tag_0`)
 
 For the initial payment to a recipient's PQ receiver
-$(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}}, \underline{\mathsf{D}})$
-(whether delivered via a direct full-key hybrid address, a `req-pqek` payment
-request [^pq-onboarding], or a Phase-2 79-byte short receiver [^pki-pir]):
+$(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}}, \underline{\mathsf{D}})$:
 
-$$\mathsf{tag}_0 = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk_d}} \mathbin{\|} \underline{\mathsf{D}})[0..16]$$
+$$\mathsf{tag}_0 = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}} \mathbin{\|} \underline{\mathsf{D}})$$
 
 ### Bilateral follow-up channel tag (`tag_c`)
 
@@ -413,460 +364,309 @@ Once a sender and recipient establish a shared 32-byte ML-KEM-768 secret
 $\underline{\mathsf{ss}}$ from a first-contact payment, subsequent payments
 along that bilateral channel SHOULD use monotonic counter $c \ge 1$:
 
-$$\mathsf{tag}_c = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ss}} \mathbin{\|} c_{\text{u64 LE}})[0..16]$$
-
-Because $\underline{\mathsf{ss}}$ is known only to the sender and recipient,
-third parties holding the recipient's public address cannot compute $\mathsf{tag}_c$
-for $c \ge 1$.
+$$\mathsf{tag}_c = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ss}} \mathbin{\|} c_{\text{u64 LE}})$$
 
 ## Adaptive count-or-day span sealing and reorganizations
 
-Discovery PIR partitions canonical blocks from `activation_height` onward into
+A discovery publisher partitions canonical blocks from `activation_height` onward into
 contiguous, non-overlapping adaptive spans indexed by zero-based `epoch_id`:
 
 | Parameter | Value | Meaning |
 | --- | ---: | --- |
-| `DISCOVERY_SPAN_ENTRIES_TARGET` | `10,000` | Total discovery actions (PIR + overflow) sealing a span |
-| `DISCOVERY_SPAN_BLOCKS_MAX` | `3,456` | Maximum blocks per span (1 day at ZIP 218 25 s spacing) |
-| `DISCOVERY_SPAN_ENTRIES_HARD_MAX` | `10,329` | Hard cap (`9,999 + 330` ZIP 218 actions in closing block) |
-| `DISCOVERY_OVERFLOW_BYTES_MAX` | `11,692,428` | Hard byte cap on one span's overflow list (`10,329 * 1,132`) |
-| `FINALITY_DEPTH_BLOCKS` | `1,000` | Finality depth matching Zebra and Zakura rollback ceiling |
+| `DISCOVERY_SPAN_ENTRIES_TARGET` | `3,072` | Indexed discovery actions sealing a span (75% of 4,096 rows) |
+| `DISCOVERY_SPAN_BLOCKS_MAX` | `3,456` | Maximum blocks per span (1 day at 25 s spacing) |
+| `DISCOVERY_SPAN_ENTRIES_HARD_MAX` | `3,401` | Hard cap (`3,072 + 330 - 1` actions in closing block) |
+| `DISCOVERY_MAX_BUCKETS` | `64` | Maximum power-of-two buckets per span |
+| `DISCOVERY_MAX_SEEDS` | `64` | Placement seeds searched per scope / segment (`0..64`) |
+| `DISCOVERY_MAX_SEGMENTS` | `8` | Maximum segments per bucket before failing closed |
+| `FINALITY_DEPTH_BLOCKS` | `1,000` | Finality depth matching node rollback ceiling |
 
 ### Deterministic close-after-ingest rule
 
 Blocks are NEVER split across two spans:
 
 1. Block `height = activation_height` opens span `epoch_id = 0` with
-   `start_height = activation_height`, `end_height = activation_height`, and
    `closed = false`.
-2. For each subsequent block $h > \mathsf{activation\_height}$:
-   * If the latest span has `closed == true`, open a new span `epoch_id + 1`
-     with `start_height = h`, `end_height = h`, `closed = false`.
-   * Otherwise extend the current open span by setting `end_height = h`.
-3. Ingest all `opaquePayloadLen = 1120` discovery actions of block $h$ into the
-   active span.
-4. After ingesting block $h$, let
-   $\mathsf{total\_indexed} = \mathsf{entries\_count} + \mathsf{overflow\_count}$
-   be the span's cumulative discovery actions (both PIR-placed and overflowed).
-   Set `closed = true` if and only if:
-   $$\mathsf{total\_indexed} \ge 10000 \quad\text{or}\quad (h - \mathsf{start\_height} + 1) \ge 3456$$
+2. Each subsequent block either opens `epoch_id + 1` (if the previous span is
+   closed) or extends `end_height = h`.
+3. After ingesting all valid `1,120`-byte discovery actions of block `h`, set
+   `closed = true` iff `entries_count >= 3,072` or
+   `(h - start_height + 1) >= 3,456`.
 
 ### Span lifecycle states
 
-Every span descriptor's lifecycle state is a pure deterministic function of
-`(start_height, end_height, entries_count, overflow_count, anchor_height)`:
+Every span descriptor's state is a pure function of
+`(start_height, end_height, entries_count, anchor_height)`:
 
-* `"open"`: span is not sealed (`total_indexed < 10000` and
-  `end_height - start_height + 1 < 3456`); MUST be the last span in the map
-  with `end_height == anchor_height`.
-* `"closed"`: span is sealed and
-  `end_height + FINALITY_DEPTH_BLOCKS > anchor_height`.
-* `"final"`: span is sealed and
-  `end_height + FINALITY_DEPTH_BLOCKS <= anchor_height`.
-
-Once a span reaches `"final"`, its `start_height`, `end_height`,
-`rows_sha256`, `overflow_sha256`, and `session_id` MUST NEVER mutate.
+* `"open"`: unsealed (`entries_count < 3,072` and length `< 3,456`); MUST be
+  the last span with `end_height == anchor_height`.
+* `"closed"`: sealed and `end_height + 1,000 > anchor_height`.
+* `"final"`: sealed and `end_height + 1,000 <= anchor_height` (immutable
+  forever).
 
 ### Sequential commitment and reorg recovery
 
-The publisher maintains a sequential commitment across every accepted and
-overflowed `DiscoveryEntry` in canonical chain order:
+The publisher maintains a sequential commitment over every accepted
+`1,288`-byte `DiscoveryEntry` in canonical chain order:
 
 $$\underline{\mathsf{H}}_0 = 0^{32}, \qquad \underline{\mathsf{H}}_{k+1} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/hash\textbackslash0"} \mathbin{\|} \underline{\mathsf{H}}_k \mathbin{\|} \mathsf{encode}(\mathsf{entry}_k))$$
 
-The publisher maintains a fixed 1,001-slot finality ring buffer indexed by
-`height mod 1001` recording `(height, block_hash, epoch_id, epoch_closed_after_block, total_entries_count, total_overflow_count, running_hash)`.
-On a reorganization to inclusive common ancestor $h_{\text{common}}$ within
-`FINALITY_DEPTH_BLOCKS` of tip:
+A fixed 1,001-slot finality ring buffer indexed by `height mod 1001` enables
+exact rollback and replay for reorganizations up to `FINALITY_DEPTH_BLOCKS`
+while keeping `catching_up = true` (HTTP `503`) until replay completes and all
+segment tables for `anchor_height = tip - 2` (3 inclusive confirmations) are
+prepared.
 
-1. Verify no rolled-back block in $(h_{\text{common}} + 1)..h_{\text{tip}}$
-   belongs to a `"final"` span before mutating any state.
-2. Pop PIR entries and overflow entries back to the ancestor slot's counts,
-   restoring per-row occupancy counts and marking modified spans dirty.
-3. Reset any spans opened strictly above $h_{\text{common}}$ and restore the
-   ancestor span's `(end_height, closed)` flags without touching any `"final"`
-   span.
-4. Set `catching_up = true` (returning HTTP `503`) until replay reaches the new
-   canonical chain anchor and all native P8 sessions for that anchor are
-   prepared.
+## `DiscoveryEntry` and `4k8` bucket-row segment tables
 
-Publishers syncing from `activation_height` (or across spans older than a
-node's historical replay window) MUST read canonical blocks from an unpruned
-archival node or block archive retaining `vOpaquePayloads` bytes for every
-block in their indexing window, and MUST keep the publication gate closed
-(returning HTTP `503`) throughout cold startup replay. Because blocks are
-indexed up to $h_{\text{anchor}} = h_{\text{tip}} - 2$, a newly mined payment
-first becomes discoverable at **3 inclusive confirmations** (two blocks mined
-after inclusion), aligned to the next publication tick.
+Each segment table uses the native P8 `reinspiring` `4k8` geometry:
+`4,096` rows of `8,192` bytes (`33,554,432` bytes raw, `~160.17 MiB` prepared).
 
-## PIR table geometry and lossless per-span overflow
+### `DiscoveryEntry` layout (1,288 bytes)
 
-Each Discovery PIR span uses the native P8 `reinspiring` geometry: 4,096 rows
-of 8,192 bytes (`33,554,432` bytes raw, `~160.17 MiB` prepared in RAM).
+| Offset | Field | Length (bytes) | Encoding |
+| --- | --- | ---: | --- |
+| `0..1088` | `kem_ciphertext` | 1,088 | FIPS 203 ML-KEM-768 ciphertext |
+| `1088..1120` | `tag` | 32 | Non-zero 256-bit `DiscoveryTag` |
+| `1120..1124` | `height` | 4 | `u32` LE block height |
+| `1124..1128` | `tx_index` | 4 | `u32` LE non-coinbase transaction index |
+| `1128..1132` | `action_index` | 4 | `u32` LE Ironwood action index in bundle |
+| `1132..1140` | `action_pos` | 8 | `u64` LE global Ironwood note tree position |
+| `1140..1172` | `nullifier` | 32 | Action input nullifier |
+| `1172..1204` | `cmx` | 32 | Extracted note commitment |
+| `1204..1236` | `ephemeral_key` | 32 | Ephemeral public key `ephemeralKey` |
+| `1236..1288` | `enc_ciphertext_prefix` | 52 | Compact `encCiphertext[0..52]` prefix |
+| **Total** | | **1,288** | Fixed slot size |
 
-### `DiscoveryEntry` layout (1,132 bytes)
+Each `8,192`-byte row holds up to **6** contiguous entries
+(`6 * 1,288 = 7,728` bytes), followed by **464** bytes of mandatory `0x00`
+padding (`7,728..8,192`). Clients MUST reject any decrypted row with non-zero
+padding bytes or gaps between occupied slots.
 
-The first 1,120 bytes of each `DiscoveryEntry` are the verbatim on-chain
-`vOpaquePayloads[i]` bytes (`kem_ct || tag || hint`), followed by the 12-byte
-canonical chain coordinate:
+### Scope-salted bucket-row placement
 
-| Field | Length (bytes) | Encoding |
-| --- | ---: | --- |
-| `kem_ct` | 1,088 | FIPS 203 ML-KEM-768 ciphertext |
-| `tag` | 16 | 128-bit `DiscoveryTag` |
-| `hint` | 16 | 128-bit encrypted hint bytes |
-| `height` | 4 | `u32` little-endian block height |
-| `tx_index` | 4 | `u32` little-endian transaction index in block |
-| `action_index` | 4 | `u32` little-endian Ironwood action index in bundle |
-| **Total** | **1,132** | Fixed slot size |
+For a span with `entries_count` valid entries:
 
-### Row addressing and strict zero padding
+1. If `entries_count == 0`, publish `n_buckets = 1`, `scope_seed = 0`, and
+   `tables = []`.
+2. Choose `n_buckets` as the smallest power of two in `1..=64` such that
+   `ceil(entries_count / 4096) <= n_buckets`.
+3. Define the placement hash:
+   $$\mathsf{h}(\mathsf{seed}, \mathsf{tag}) = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/place\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{seed}_{\text{LE}} \mathbin{\|} \mathsf{tag})$$
+   $$\mathsf{bucket} = \mathsf{u32\_LE}(h[4..8]) \bmod \mathsf{n\_buckets}, \qquad \mathsf{row} = \mathsf{u32\_LE}(h[0..4]) \bmod 4096$$
+4. Search `seed` in `0..64` for a placement where every `(bucket, row)` holds
+   at most `6` entries. If found, set `scope_seed = seed` and emit one segment
+   (`segment = 0, seed`) per bucket `0..n_buckets`.
+5. Otherwise set `scope_seed = 0`, partition entries into buckets under seed
+   `0`, and inside each bucket pack entries across segments `0, 1, ...` up to
+   `DISCOVERY_MAX_SEGMENTS = 8` (searching `seed in 0..64` per segment to
+   minimize spill while preserving ordinal order of duplicate tags). If any
+   bucket exceeds `8` segments, fail closed.
 
-Each valid `DiscoveryEntry` in span `epoch_id` maps deterministically to row:
+### Content-addressed segment `session_id`
 
-$$\mathsf{row\_index} = \mathsf{u32\_LE}(\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/row\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{tag})[0..4]) \bmod 4096$$
+Each `(bucket, segment)` table has a deterministic content-addressed identifier:
 
-Each 8,192-byte row holds up to **7** contiguous entries (`7 * 1,132 = 7,924`
-bytes) in canonical arrival order. All unoccupied slots through byte 7,924 and
-all trailing 268 bytes (`7,924..8,192`) MUST be strictly `0x00`. Clients MUST
-reject any decrypted row containing a non-zero padding byte or a gap between
-occupied slots.
-
-### Lossless per-span overflow payload
-
-If `row_index` already holds 7 entries when a valid `DiscoveryEntry` arrives:
-
-1. The entry is NOT placed in the PIR table; instead it is appended to the
-   span's lossless overflow list in exact canonical chain order
-   `(height, tx_index, action_index)`, and `overflow_count` is incremented.
-2. The span's canonical overflow payload is the exact concatenation of its
-   `overflow_count` encoded 1,132-byte `DiscoveryEntry` records (0 bytes when
-   `overflow_count == 0`).
-3. `overflow_sha256` is the SHA-256 digest of that byte sequence
-   (`SHA-256("")` when `overflow_count == 0`).
-
-### Content-addressed `session_id`
-
-Each span's `session_id` commits to the protocol, network, span ID, PIR table,
-public setup, and lossless overflow payload:
-
-$$\mathsf{session\_id} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/session\textbackslash0"} \mathbin{\|} \text{"ironwood-discovery-pir/v1\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \underline{\mathsf{rows\_sha256}} \mathbin{\|} \underline{\mathsf{public\_sha256}} \mathbin{\|} \underline{\mathsf{overflow\_sha256}})$$
+$$\mathsf{session\_id} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/session\textbackslash0"} \mathbin{\|} \text{"ironwood-discovery-pir/v1\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{bucket}_{\text{LE}} \mathbin{\|} \mathsf{segment}_{\text{LE}} \mathbin{\|} \mathsf{seed}_{\text{LE}} \mathbin{\|} \underline{\mathsf{rows\_sha256}} \mathbin{\|} \underline{\mathsf{public\_sha256}})$$
 
 ## HTTP wire protocol (`/discovery/v1`)
 
 Query hosts retain a static 2-slot publication ring (`[active, previous]`) and
 MUST return HTTP `503 Service Unavailable` before the first publication or
-while catching up after a reorganization.
+while catching up after a reorganization. All entries reside inside fixed `4k8` segment tables.
 
 ### `GET /discovery/v1/map`
 
-Returns canonical compact JSON (`Content-Type: application/json`,
-`Cache-Control: no-store`, `X-Map-Sha256: <64-char lowercase hex>`) containing:
+Returns canonical compact JSON (`Cache-Control: no-store`,
+`X-Map-Sha256: <64-char lowercase hex>`) containing:
 
 * `protocol`: `"ironwood-discovery-pir/v1"`
 * `profile`: `"reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1"`
 * `genesis_hash`, `activation_height`, `span_blocks_max` (`3456`),
-  `span_entries_target` (`10000`)
-* `anchor_height`, `anchor_hash`, `total_entries_count`,
-  `total_overflow_count`, `running_hash`
+  `span_entries_target` (`3072`)
+* `anchor_height`, `anchor_hash`, `total_entries_count`, `running_hash`
 * `epochs`: contiguous array of span descriptors, each containing `epoch_id`,
-  `start_height`, `end_height`, `entries_count`, `overflow_count`, `state`,
-  `rows_sha256`, `public_sha256`, `overflow_sha256`, and `session_id`.
-
-Clients MUST verify `X-Map-Sha256`, compact canonical JSON round-trip, exact
-span contiguity (`epochs[0].start_height == activation_height`,
-`epochs[i].start_height == epochs[i-1].end_height + 1`,
-`epochs.last().end_height == anchor_height`), every span's lifecycle state and
-`session_id`, and `overflow_sha256 == SHA-256("")` whenever
-`overflow_count == 0`.
+  `start_height`, `end_height`, `entries_count`, `state`, `n_buckets`,
+  `scope_seed`, and `tables` (sorted strictly by contiguous `(bucket, segment)`,
+  each containing `bucket`, `segment`, `seed`, `entries_count`, `rows_sha256`,
+  `public_sha256`, and `session_id`).
 
 ### `GET /discovery/v1/setup/{session_id}`
 
-Returns the exact 45,056-byte native P8 public setup for `session_id`
-(`Content-Type: application/octet-stream`,
-`Cache-Control: public, max-age=31536000, immutable`), HTTP `400` on invalid
-hex, HTTP `404` if unknown, or HTTP `503` while catching up.
-
-### `GET /discovery/v1/overflow/{session_id}`
-
-Returns the exact `overflow_count * 1,132`-byte canonical overflow payload for
-`session_id` (`Content-Type: application/octet-stream`,
-`Cache-Control: public, max-age=31536000, immutable`), HTTP `400` on invalid
-hex, HTTP `404` if unknown, or HTTP `503` while catching up.
+Returns the exact `45,056`-byte native P8 public setup for `session_id`
+(`Cache-Control: public, max-age=31536000, immutable`), HTTP `400` on invalid
+hex, HTTP `409 Conflict` if unknown/evicted, or HTTP `503` while catching up.
 
 ### `POST /discovery/v1/query/{session_id}`
 
-Accepts an exact 28,212-byte `application/octet-stream` body consisting of a
-52-byte header (`"ZDQ1"(4) || session_id(32) || nonce(16)`) followed by a
-28,160-byte P8 encrypted query payload. Returns HTTP `200 OK` with an exact
-10,292-byte reply (echoing the 52-byte header followed by the 10,240-byte
-encrypted reply), HTTP `409 Conflict` for evicted/unknown `session_id`, HTTP
+Accepts an exact `28,212`-byte `application/octet-stream` body
+(`"ZDQ1"(4) || session_id(32) || nonce(16) || p8_query(28,160)`). Returns HTTP
+`200 OK` with an exact `10,292`-byte reply echoing the 52-byte header followed
+by the `10,240`-byte encrypted reply, HTTP `409` for evicted `session_id`, HTTP
 `400`/`413` for malformed framing, HTTP `429` under overload, or HTTP `503`
 while catching up.
 
-## Client scanning, authentication, and action-bound KDF
+## Client scanning, Enhance PIR handoff, and canonical hybrid KDF
 
-Given a set of watched tags and an independently trusted chain view
+Given watched tags and an independently trusted chain view
 $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
 
-1. **Map and freshness verification.** Fetch `GET /discovery/v1/map` with a
-   4 MiB streaming cap. Validate all map invariants and verify freshness:
-   `genesis_hash` and `anchor_hash` MUST match the trusted chain view, and
-   `anchor_height` MUST satisfy
-   $h_{\text{tip}} - 6 \le \mathsf{anchor\_height} \le h_{\text{tip}}$.
-2. **PIR row query.** For each unscanned span covering heights of interest and
-   each watched `tag`, compute `row_index`, obtain and verify the 45,056-byte
-   public setup for `session_id`, send one `POST /discovery/v1/query/{session_id}`
-   (retrying at most once on HTTP `409`), decrypt the 8,192-byte row, verify
-   strict `0x00` padding, verify every matching entry's `height` lies within
-   `[start_height, end_height]`, and collect all entries with `entry.tag == tag`.
-3. **Lossless overflow merge.** If `overflow_count > 0` for that span, fetch
-   `GET /discovery/v1/overflow/{session_id}` (or read from the client's bounded
-   `session_id` cache) with a streaming cap of `overflow_count * 1,132` bytes
-   (`<= DISCOVERY_OVERFLOW_BYTES_MAX`), verify `SHA-256(body) == overflow_sha256`,
-   verify every record's non-zero fields, height bounds, and strict canonical
-   chain ordering `(height, tx_index, action_index)`, and append all records
-   with `entry.tag == tag`. If `overflow_count == 0`, skip the HTTP request.
-4. **Opaque payload authentication.** Before decrypting a note, recipients
-   SHOULD authenticate the PIR-retrieved `1,120`-byte opaque payload against
-   the transaction's consensus-committed opaque payload digest using
-   `opaquePayloadLen = 1120`, `action_index`, and the bundle's sibling 32-byte
-   individual payload hashes [^opaque-payloads].
-5. **Decapsulation and action-bound hybrid KDF.** Decapsulate `kem_ct`
-   (`vOpaquePayloads[i][0..1088]`) with the matching $\underline{\mathsf{dk}}_i$
-   to obtain $\underline{\mathsf{ss}}$. Compute the classical ECDH shared
-   secret $\underline{\mathsf{ecdh\_ss}}$ using `ivk` and `ephemeralKey`.
-   Derive the symmetric note key binding the complete `vOpaquePayloads[i]`
-   bytes and action fields:
-   $$\underline{\mathsf{note\_key}} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/bound-hybrid-note-key\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk_d}} \mathbin{\|} \underline{\mathsf{D}} \mathbin{\|} \mathsf{len}(\mathsf{vOpaquePayloads}[i])_{\text{u64 LE}} \mathbin{\|} \mathsf{vOpaquePayloads}[i] \mathbin{\|} \underline{\mathsf{ephemeralKey}} \mathbin{\|} \underline{\mathsf{cmx}} \mathbin{\|} \underline{\mathsf{ecdh\_ss}} \mathbin{\|} \underline{\mathsf{ss}})$$
-   Decrypt `encCiphertext` under $\underline{\mathsf{note\_key}}$ and verify the
-   decrypted note commitment matches `cmx`. If `tag` was a `first_contact_tag`
-   or `channel_tag(ss, c)`, add `channel_tag(ss, c + 1)` to the watched tag
-   set and scan forward. (A non-PIR wallet performing direct trial
-   decapsulation executes Step 5 directly on every `opaquePayloadLen = 1088` or
-   `1120` action without running Steps 1–4.)
-6. **Sender outgoing recovery (`outCiphertext`).** To enable deterministic
-   sender recovery from seed without retaining recipient KEM secrets, a sender
-   holding an outgoing viewing key `ovk` derives an entry-bound outgoing cipher
-   key from the individual payload hash `payload_hash` defined by
-   [^opaque-payloads]:
-   $$\mathsf{payload\_hash} = \mathsf{BLAKE2b\text{-}256}(\text{"ZTxIdIrnDlvEHash"}, \mathsf{vOpaquePayloads}[i])$$
-   $$\underline{\mathsf{ock}}' = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDscvHybOck"}, \underline{\mathsf{ock}} \mathbin{\|} \mathsf{payload\_hash} \mathbin{\|} \underline{\mathsf{genesis\_hash}})$$
-   and encrypts $(\underline{\mathsf{pk_d}} \mathbin{\|} \underline{\mathsf{note\_key}})$
-   in `outCiphertext` under $\underline{\mathsf{ock}}'$ (in place of
-   $(\underline{\mathsf{pk_d}} \mathbin{\|} \underline{\mathsf{esk}})$ under
-   $\underline{\mathsf{ock}}$). On seed restore, the sender recomputes
-   $\underline{\mathsf{ock}}'$ from the action and `payload_hash` (without
-   decapsulating `kem_ct`), recovers $\underline{\mathsf{note\_key}}$, and
-   decrypts `encCiphertext`.
+1. **Map and freshness verification.** Fetch `GET /discovery/v1/map` (bounded
+   at 4 MiB). Verify `X-Map-Sha256`, canonical compact JSON round-trip, span
+   contiguity, `(bucket, segment)` contiguity, `session_id` derivations,
+   `genesis_hash`, `anchor_hash`, and freshness (`anchor_height` within one
+   tick lag of `tip - 2`).
+2. **Bucket-row segment queries.** For each unscanned non-empty span and each
+   watched `tag`, compute `bucket` using `scope_seed` and `n_buckets`. For
+   every segment in that bucket, compute `row_index` using that segment's
+   `seed`, fetch/verify the `45,056`-byte public setup, send one
+   `POST /discovery/v1/query/{session_id}`, verify strict `0x00` row padding,
+   and collect all entries with `entry.tag == tag`. Wallets send dummy bucket
+   lookups when padding query counts across spans or clients.
+3. **Local compact `52`-byte trial decryption (zero compact blocks).** For
+   each matched `DiscoveryEntry`, decapsulate `kem_ciphertext` (`0..1088`) with
+   $\underline{\mathsf{dk}}$, compute the classical note key `native_key` from
+   `(ivk, ephemeral_key)`, compute the leaf hash and context hash using
+   `common-hybrid-mlkem`:
+   $$\mathsf{leaf\_hash} = \mathsf{BLAKE2b\text{-}256}(\text{"ZTxIdIrnPaylLeaf"},\; \mathsf{opaque\_payload})$$
+   $$\mathsf{context\_hash} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybCtx"},\; \text{"ironwood-hybrid-mlkem768-v1"})$$
+   $$\underline{\mathsf{note\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybKDF"},\; \mathsf{native\_key} \mathbin{\|} \mathsf{ephemeral\_key} \mathbin{\|} \underline{\mathsf{ss}} \mathbin{\|} \mathsf{cmx} \mathbin{\|} \mathsf{leaf\_hash} \mathbin{\|} \mathsf{context\_hash})$$
+   and trial-decrypt the embedded `52`-byte `enc_ciphertext_prefix` locally.
+4. **Private memo and `outCiphertext` retrieval (zero `GetTransaction`).** On
+   a compact `52`-byte match, hand `entry.action_pos` directly to `wallet-pir`
+   Enhance PIR (`/enhance/v1/query`, `653 B`) to privately retrieve the full
+   encrypted note, memo, and `outCiphertext`—never calling `GetTransaction`.
+   For mixed transparent+shielded transactions needing a display txid, use
+   `wallet-pir` Transparent Txid Display PIR; on spend, resolve nullifier status
+   and commitment witness via Nullifier PIR or on-demand witness fetch.
+5. **Sender outgoing recovery (`outCiphertext`).** Using
+   `ovk_hybrid = BLAKE2b-256("ZakuraIwHybOvk__", sk_hybrid)`, derive `ock'` from
+   the classical `ock`, `leaf_hash`, and `context_hash`:
+   $$\underline{\mathsf{ock}}' = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybOck"},\; \mathsf{ock} \mathbin{\|} \mathsf{leaf\_hash} \mathbin{\|} \mathsf{context\_hash})$$
+   and decrypt `(pk_d || note_key)` from `outCiphertext` without decapsulating
+   `kem_ct`. (Indexers retain `vOpaquePayloads` for Enhance PIR and discovery
+   lookups, so `leaf_hash` stays available across sender recovery.)
+6. **Follow-up chaining.** When `tag_0` or `tag_c` matches, add
+   `channel_tag(ss, c + 1)` to the watched tag set and scan forward.
 
 ## Offline recovery, archival retention, and seed restoration
 
-Because `encCiphertext` cannot be trial-decrypted without `kem_ct`, wallets
-that remain offline past a host's hot memory window—or restore from a 24-word
-seed phrase—recover through three layered mechanisms:
-
-### Tier 1: Cold archival Discovery PIR (primary mobile path)
-
-Query hosts need only hold recent spans (e.g., 30 days = `~4.69 GiB` at 10,000
-payments/day) in hot 160.17 MiB/table resident RAM. Once a span reaches
-`"final"`, its raw 32 MiB table and canonical overflow bytes are immutable
-(`~11.4 GiB/year` raw at 10,000 payments/day). Archival Discovery PIR hosts
-SHOULD retain `"final"` spans on NVMe or object storage and serve them over
-the identical `/discovery/v1` protocol (or a dedicated archival base URL).
-Under adaptive daily sealing, privately scanning 2 full years of history for
-one tag requires `~730 * 83.6 KB = ~61 MB` of PIR traffic.
-
-### Tier 2: Archival full-node `vOpaquePayloads` fallback (infrastructure-independent)
-
-If no archival Discovery PIR host holds a historical span—or if the wallet
-operates without Discovery PIR altogether—any wallet can recover 100% of funds
-from an unpruned archival full node retaining `vOpaquePayloads`: either match
-watched 16-byte tags in `vOpaquePayloads[i][1088..1104]` in $O(1)$ without
-trial decapsulation, or run direct ML-KEM trial decapsulation over
-`vOpaquePayloads[i][0..1088]` for both `1,088`-byte and `1,120`-byte bundles
-(downloading whole blocks or chunks to preserve recipient privacy).
-
-### Deterministic 24-word seed restoration procedure
-
-Given the wallet seed, network $\underline{\mathsf{genesis\_hash}}$, birthday
-height $h_{\text{birth}}$, and an external gap limit $G$ (e.g., $G = 20$
-aligned with ZIP 333 [^zip-0333]):
-
-1. Derive $\underline{\mathsf{kem\_root}}$ from the account root secret and
-   $\underline{\mathsf{genesis\_hash}}$.
-2. Initialize external index window $0..(G - 1)$ and internal index window
-   $0..(G - 1)$. For each `(scope, idx)`, derive
-   $(\underline{\mathsf{d}}_i, \underline{\mathsf{pk\_d}}_i)$,
-   $(\underline{\mathsf{dk}}_i, \underline{\mathsf{ek}}_i)$, $\underline{\mathsf{D}}_i$,
-   and $\mathsf{tag}_{0,i}$.
-3. Scan all spans with `end_height >= h_birth` in chronological order using
-   Tier 1 (archival + hot Discovery PIR) or Tier 2 (archival full node).
-4. Whenever a payment matches $\mathsf{tag}_{0,i}$:
-   * Decapsulate $\underline{\mathsf{ss}}$ and decrypt the note.
-   * Advance the gap-limit window past index $i$ (deriving fresh indices up to
-     $i + G$ and rescanning any spans from $h_{\text{birth}}$ onward for newly
-     derived tags).
-   * Add $\mathsf{tag}_1 = \mathsf{channel\_tag}(\underline{\mathsf{ss}}, 1)$
-     to the watched set and continue chaining $\mathsf{tag}_{c+1}$ in the
-     current and subsequent spans whenever $\mathsf{tag}_c$ matches.
-5. Repeat until a full pass through tip discovers no new indices or channel
-   counters.
+Once a span reaches `"final"`, its raw `32 MiB` segment tables are immutable.
+Cold archival Discovery PIR hosts retain `"final"` spans on NVMe or object
+storage and serve them over the identical `/discovery/v1` protocol. If no
+archival Discovery PIR host holds a historical span, any wallet can fall back
+to direct ML-KEM trial decapsulation over an archival full node retaining
+`vOpaquePayloads`. Seed restoration initializes external and internal gap-limit
+windows (e.g., $G = 20$, aligned with ZIP 333 [^zip-0333]), derives
+`sk_hybrid`-rooted keypairs and `tag_0` values, scans all spans from birthday
+height onward, advances gap windows on hits, and chains `tag_c` forward until
+a full pass finds no new matches.
 
 
 # Rationale
 
-## Adaptive count-or-day sealing vs. fixed epochs
+## Why bucket-row segments
 
-At ZIP 218's 25-second block spacing (3,456 blocks/day, up to 330 Ironwood
-actions/block), fixed-length epochs cannot satisfy both low-traffic efficiency
-and spam resistance:
+Separate public overflow files add traffic spikes during collisions and grow
+under targeted single-tag flooding. Bucket-row segment tables (`n_buckets <= 64`, `MAX_SEEDS = 64`,
+`MAX_SEGMENTS = 8`) eliminate separate public overflow downloads, keep
+duplicate tags intact in canonical ordinal order, and enforce identical query
+counts across hits, misses, and dummy lookups.
 
-* A fixed 128-block epoch admits up to 42,240 actions under block saturation,
-  exceeding the 28,672 physical slots (`4,096 * 7`) of one 32 MiB P8 table.
-* A fixed 32-block epoch caps saturation load at 10,560 actions, but creates
-  108 tables per day (`506.8 GiB` of 30-day server RAM and `271 MB/mo` of
-  mobile bandwidth per watched tag at 10,000 payments/day).
+## Why `1,288`-byte entries pair with Enhance PIR
 
-Sealing each span at 10,000 indexed actions or 3,456 blocks solves both regimes
-deterministically: 10,000 payments/day produces 1 span/day (`4.69 GiB` 30-day
-server RAM, `2.5 MB/mo` mobile bandwidth—a ~100x reduction), while 100% block
-saturation seals every 31 blocks (`<= 10,329` actions/span, 2.52 avg
-entries/row).
+Keeping only `kem_ct || tag || coords` forced every matching wallet to
+download compact blocks (for `ephemeral_key`, `cmx`, `encCiphertext[0..52]`)
+and call `GetTransaction` (for the memo and `outCiphertext`). Expanding each
+slot by `156` bytes (`action_pos` + `148`-byte compact prefix) keeps the exact
+same **6 slots per `8,192`-byte row** geometry
+(`7,728 B + 464 B` zero pad) while eliminating both compact-block downloads
+and `GetTransaction` leakage via `wallet-pir` Enhance PIR (`/enhance/v1/query`).
 
-## Counting overflow toward the seal threshold
+## High-volume RAM scaling trade-off
 
-If adaptive sealing checked only PIR-placed `entries_count >= 10000`, an
-attacker sending 330 `opaquePayloadLen = 1120` actions per block with the exact
-same tag would fill only 7 PIR slots and push 323 entries/block into overflow
-across all 3,456 blocks—creating a 1.29 GB overflow list in a single span.
-Sealing on `entries_count + overflow_count >= 10000` closes that vector
-completely: even under pure single-tag flooding, the span seals after 31 blocks
-with at most 10,329 total entries (`<= 11.15 MiB`), while costing the attacker
-the full ZIP 317 fee (`4,000 zat/action`, ~45.62 ZEC/day at saturation under
-[^opaque-payloads]).
+Each `4k8` ReInSPIRing table consumes `~160.17 MiB` of prepared server RAM.
+Because every Ironwood discovery entry embeds a full `1,088`-byte ML-KEM-768
+ciphertext (`1,288 B` total slot), a span seals at `3,072` entries (`~17%`
+raw slot fill to keep seed-retry collisions low). At sustained high shielded
+volume, Ironwood Discovery PIR without ratcheting therefore uses substantially
+more server RAM per action than compact `144`-byte repeat-channel entries. Future reductions—such as pairing a Receiver-style directory with
+compact companion tables, or ratcheting repeat bilateral payments to a shorter
+`opaquePayloadLen`—remain open optimizations outside this draft.
 
-## Why lossless public overflow is practical
+## Why classical ECDH-only trial decryption is never used
 
-At 10,000 uniformly distributed tags across 4,096 rows ($\lambda \approx 2.44$
-entries/row), the Poisson tail probability that any row receives 8 or more
-entries is $\approx 0.0033$, yielding an expected overflow of ~15 entries
-(~17 KB) across the entire 32 MiB table. Serving those ~17 KB verbatim via
-`/discovery/v1/overflow/{session_id}` guarantees 100% lossless payment
-discovery with negligible bandwidth and zero privacy loss (every client
-downloads the identical overflow file).
-
-## Why classical ECDH-only trial decryption cannot be a fallback (and how ML-KEM trial decryption works)
-
-In hybrid PQ note encryption, $\underline{\mathsf{note\_key}}$ MUST depend on
-both $\underline{\mathsf{ecdh\_ss}}$ and $\underline{\mathsf{ml\_kem\_ss}}$.
-Providing a classical ECDH-only decryption fallback would allow a future CRQC
-adversary holding archived `encCiphertext` values to bypass ML-KEM completely.
-Direct **ML-KEM trial decapsulation** over `vOpaquePayloads[i][0..1088]` IS
-fully supported at outset (for full nodes, single-key wallets, and users who
-prefer zero PIR infrastructure), while Discovery PIR plus cheap cold archival
-storage of immutable 32 MiB `"final"` spans (`~11.4 GiB/yr` raw at 10K tx/day)
-gives mobile and multi-address wallets private, low-bandwidth scanning and seed
-recovery.
+Because `note_key` binds both `native_key` and `ml_kem_ss`, an ECDH-only
+fallback would break harvest-now-decrypt-later security. Non-PIR wallets run
+direct **ML-KEM trial decapsulation** over `vOpaquePayloads[i][0..1088]`, while
+PIR wallets run Discovery PIR + Enhance PIR with zero compact blocks
+and zero `GetTransaction`.
 
 
 # Security Considerations
 
-* **Untrusted inputs and streaming bounds.** Publishers MUST treat on-chain
-  `vOpaquePayloads` bytes as untrusted without aborting ingestion. Clients MUST
-  cap streamed HTTP response sizes before allocation (4 MiB for maps, 45,056
-  bytes for setups, `overflow_count * 1,132` capped at `11,692,428` bytes for
-  overflow, 10,292 bytes for query replies) and MUST fail closed on any
-  integrity or ordering violation.
-* **Overflow canonical ordering check.** Clients MUST verify that every record
-  in `/discovery/v1/overflow/{session_id}` has strictly increasing
-  `(height, tx_index, action_index)` within `[start_height, end_height]`,
-  preventing duplicate-injection or out-of-span spoofing by a rogue host.
-* **Single-tag spam mitigation.** While an attacker can force a span to seal
-  every 31 blocks and produce an ~11.1 MiB overflow payload, doing so requires
-  filling 10,329 Ironwood actions (~0.41 ZEC/span under the 500-byte fee policy
-  of [^opaque-payloads] plus 10,329 shielded proofs). Clients with strict
-  mobile bandwidth caps MAY stream only the 16-byte tags or defer unusually
-  large overflow downloads onto Wi-Fi.
-* **Archival availability of `vOpaquePayloads`.** Because [^opaque-payloads]
-  allows full nodes to prune `vOpaquePayloads` after validation, ecosystem
-  operators SHOULD maintain unpruned archival nodes and cold-tier archival
-  Discovery PIR hosts so long-offline wallets can always recover historical
-  `kem_ct` values.
+* **Untrusted inputs and streaming bounds.** Publishers MUST reject all-zero
+  tags and fail closed if any bucket exceeds `8` segments. Clients MUST bound
+  HTTP reads (`4 MiB` map, `45,056 B` setup, `10,292 B` query reply), verify
+  strict `0x00` row padding, verify `session_id` content hashes, and fail
+  closed on any mismatch.
+* **No `GetTransaction` fallback on matches.** Clients using private mode MUST
+  fetch full notes and memos via Enhance PIR (`/enhance/v1/query`) by
+  `action_pos`, avoiding plain `GetTransaction` correlation.
 * **Secret redaction.** Wallet implementations MUST NOT log or serialize
-  $\underline{\mathsf{kem\_root}}$, $\underline{\mathsf{kem\_seed}}_i$,
-  $\underline{\mathsf{dk}}_i$, or $\underline{\mathsf{ss}}$ in debug output.
+  `sk_hybrid`, `kem_seed`, `dk`, or `ss` in debug output.
 
 
 # Deployment
 
-This optional wallet performance extension requires activation of Opaque Action
-Payloads for Ironwood [^opaque-payloads]. No additional consensus rule is
-required beyond [^opaque-payloads], and base ML-KEM-768 wallets using direct
-trial decapsulation can operate before any Discovery PIR host is deployed.
-Discovery hosts MAY be co-located with PKI Registry PIR hosts [^pki-pir] or
-operated independently. Wallets SHOULD NOT expose seed-recoverable PQ receiving
-addresses before deterministic ML-KEM keypair derivation and archival retention
-policies are in place on the target network.
+This optional wallet extension requires activation of Opaque Action Payloads
+for Ironwood [^opaque-payloads]. Base ML-KEM-768 wallets using direct trial
+decapsulation work immediately without Discovery PIR. Hosts MAY be
+co-located with PKI Registry PIR (`/registry/v1`) and Enhance PIR
+(`/enhance/v1`) inside `pir-query-server`.
 
 
 # Reference implementation
 
-A TigerStyle Rust reference workspace implementing adaptive count-or-day spans,
-lossless per-span overflow (`/discovery/v1/overflow/{session_id}`), trusted
-map freshness verification, deterministic `BLAKE2b` ML-KEM-768 seed derivation,
-action-bound hybrid KDF, real native P8 `reinspiring` HTTP hosts/clients, and
-a seeded deterministic simulation harness (VOPR) is maintained at:
+The `ironwood-discovery-pir/v1` protocol, `4k8` bucket-row segment
+publisher, canonical `common-hybrid-mlkem` KDF, `ironwood-shared/store`
+publication store, and unified `pir-publisher` / `pir-query-server` host wiring
+are implemented as Draft PRs in `valargroup/wallet-pir`:
 
-* <https://github.com/zcashlabs/ironwood-pki-pir>
+* <https://github.com/valargroup/wallet-pir/pull/497> (`zakura-server-chain` NU9 decoding + `action_pos`)
+* <https://github.com/valargroup/wallet-pir/pull/498> (`ironwood-shared` protocol + `store`)
+* <https://github.com/valargroup/wallet-pir/pull/499> (`ironwood-publisher` bucket-row & PKI publisher)
+* <https://github.com/valargroup/wallet-pir/pull/500> (`pir-publisher` & `pir-query-server` host integration)
 
 
 # Test Vectors
 
 The reference implementation includes deterministic test coverage for:
 
-* Network-scoped `derive_account_kem_root` and `derive_diversified_kem_seed`
-  reproducing identical FIPS 203 ML-KEM-768 keypairs and `first_contact_tag`
-  values across simulated seed restoration.
-* Adaptive count-triggered sealing (`>= 10,000` actions), daily time-triggered
-  sealing (`3,456` blocks), cross-seal-boundary reorgs, `1,000`-block finality,
-  and depth-1,000/1,001 reorg boundaries verified byte-for-byte against a
-  genesis-replay oracle in `ironwood-pki-vopr`.
-* Lossless recovery of 10 colliding payments on one tag (7 via PIR row + 3 via
-  authenticated `/discovery/v1/overflow/{session_id}`), trusted map freshness
-  accept/reject boundaries, and single-payload authentication against the
-  bundle's opaque payload digest.
-
-Frozen cross-implementation hex vectors for `derive_account_kem_root`,
-`derive_diversified_kem_seed`, `DiscoveryEntry`, `DiscoveryMapDocument`, and
-overflow payloads will be added before this draft moves to Proposed status.
+* `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` digest checks and
+  `common-hybrid-mlkem` KDF / `ock'` outgoing recovery.
+* `1,288`-byte `DiscoveryEntry` encoding/decoding, `6`-slot row packing with
+  strict `464`-byte `0x00` padding, and `EnhancePirHandoff` field preservation.
+* Deterministic `4k8` bucket-row placement (`n_buckets <= 64`,
+  `MAX_SEEDS = 64`, `MAX_SEGMENTS = 8`), forced `6 + 2 = 8` duplicate-tag
+  segment spilling, reorg rollback/genesis-replay parity, and live native P8
+  HTTP round-trips inside `pir-query-server` verifying `404` on removed routes.
 
 
 # Open Issues
 
-* **Prefix-free `opaquePayloadLen = 1120` vs. explicit `"ZKD1"` namespace prefix.**
-  This specification currently uses prefix-free `opaquePayloadLen = 1120`
-  indexing (`kem_ct(1088) || tag(16) || hint(16)`) so that non-PIR wallets can
-  trial-decapsulate `vOpaquePayloads[i][0..1088]` directly and payment payloads
-  avoid public type codes [^opaque-payloads]. Evaluate with the authors of
-  [^opaque-payloads] whether an explicit 4-byte prefix (such as `"ZKD1"`) is
-  ever desirable if future protocols also select `opaquePayloadLen = 1120`, or
-  whether length-only indexing (and potentially `kem_ct(1088) || tag(32)`
-  without `hint`) is preferred.
-* **Pruning policy and archival incentives for `vOpaquePayloads`.** Coordinate
-  with [^opaque-payloads] on minimum `vOpaquePayloads` retention windows for
-  standard nodes and discoverable archival endpoints for cold `"final"`
-  Discovery spans.
-* **ZIP 32 / ZIP 333 key-hierarchy alignment.** Confirm the exact derivation
-  path feeding $\underline{\mathsf{sk\_acct}}$ from a ZIP 32 Ironwood spending
-  key and align external/internal gap limits with ZIP 333 [^zip-0333].
-* **Compact overflow filtering under spam.** Evaluate optional 16-byte tag-only
-  overflow index requests or range-request streaming so constrained mobile
-  clients avoid downloading multi-megabyte spam overflow lists over cellular
-  connections.
-* **Note-encryption cipher and key-privacy proof.** Finalize the AEAD
-  construction using $\underline{\mathsf{note\_key}}$ and verify ciphertext
-  key-privacy alongside FIPS 203 ML-KEM-768.
+* **Repeat-channel ratcheting and RAM efficiency.** Evaluate shrinking
+  repeat bilateral payments below `1,120` bytes (or separating tag lookup from
+  ciphertext fetch via a Receiver-style directory + companion table) to lower
+  prepared server RAM at high daily volume.
+* **Prefix-free `opaquePayloadLen = 1120` vs. explicit namespace prefix.**
+  Coordinate with [^opaque-payloads] on whether length-based selection remains
+  preferred as future opaque payload schemes emerge.
+* **ZIP 32 / ZIP 333 key-hierarchy alignment.** Finalize per-diversifier vs.
+  account-level `ZakuraIwHybKemSd` defaults and external/internal gap limits.
+* **Archival retention for `vOpaquePayloads` and `"final"` spans.** Coordinate
+  minimum retention windows for indexers and cold-tier archival Discovery PIR
+  hosts.
 
 
 # References
@@ -891,4 +691,4 @@ overflow payloads will be added before this draft moves to Proposed status.
 
 [^pki-pir]: [Draft ZIP: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)
 
-[^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](draft-ford-pq-onboarding-and-benefactor-relays.md)
+[^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration](draft-ford-pq-onboarding.md)

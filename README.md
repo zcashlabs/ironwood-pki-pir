@@ -7,8 +7,8 @@ engineered in TigerStyle:
 ## Specifications
 
 - [Draft ZIP — On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood](docs/zips/draft-ford-ironwood-mlkem-pki-pir.md) ([PDF](docs/zips/draft-ford-ironwood-mlkem-pki-pir.pdf))
-- [Draft ZIP — Private Payment Discovery PIR, Lossless Overflow, and Seed Recovery for Ironwood](docs/zips/draft-ford-ironwood-mlkem-payment-discovery-pir.md) ([PDF](docs/zips/draft-ford-ironwood-mlkem-payment-discovery-pir.pdf))
-- [Draft ZIP — Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.md) ([PDF](docs/zips/draft-ford-pq-onboarding-and-benefactor-relays.pdf))
+- [Draft ZIP — Private Payment Discovery PIR, Bucket-Row Segments, and Seed Recovery for Ironwood](docs/zips/draft-ford-ironwood-mlkem-payment-discovery-pir.md) ([PDF](docs/zips/draft-ford-ironwood-mlkem-payment-discovery-pir.pdf))
+- [Draft ZIP — Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration](docs/zips/draft-ford-pq-onboarding.md) ([PDF](docs/zips/draft-ford-pq-onboarding.pdf))
 - [Hinoki (`IronwoodJoinSplit`) Compatibility & Migration Guide](docs/hinoki-joinsplit-compatibility.md)
 
 ## Workspace Layout
