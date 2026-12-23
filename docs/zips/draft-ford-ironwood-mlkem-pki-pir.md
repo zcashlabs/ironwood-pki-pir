@@ -350,17 +350,30 @@ The 79-byte short PQ receiver payload is:
 | 4 | `rank_index` | `u32` (LE) | Canonical zero-based registry rank of $\underline{\mathsf{ek}}$. |
 
 Short PQ receivers MUST be carried under a dedicated ZIP 316 Unified Address
-receiver typecode (TBD; see [Open Issues]) so legacy wallets fail closed rather
-than downgrading to ECDH-only encryption. When rendered as a static QR code,
-wallets MUST encode the exact UTF-8 textual address string (such as the
-uppercase Bech32m Unified Address matching clipboard export, `164` characters)
-rather than raw 79-byte binary octets, ensuring stock mobile cameras and QR
-alphanumeric mode decode it reliably.
+receiver typecode (TBD; see [Open Issues]) as the normative target encoding so
+legacy wallets fail closed rather than downgrading to ECDH-only encryption.
+Standalone Bech32m encodings (`upq`, `utestpq`, `uregtestpq`) are temporary
+prototype and regtest encodings only and MUST NOT be used as the final mainnet
+address format. When rendered as a static QR code, wallets MUST encode the
+exact UTF-8 textual address string (such as the uppercase Bech32m Unified
+Address matching clipboard export, `164` characters) rather than raw 79-byte
+binary octets, ensuring stock mobile cameras and QR alphanumeric mode decode it
+reliably.
+
+External Ironwood receivers $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$
+carried inside a short PQ receiver MUST be derived from the wallet's isolated
+hybrid ZIP 32 key subtree (matching [^hybrid-mlkem1024]) rather than from a
+separate classical-only Orchard account, so that incoming viewing keys stay
+scoped to hybrid note encryption.
 
 A wallet MUST NOT present a short PQ receiver containing `rank_index` until its
 registration transaction has reached sufficient confirmations on the canonical
-chain and the wallet has verified its key via a self-lookup against
+chain and the wallet has verified its key via a private PIR self-lookup against
 `/registry/v1` (see [^pq-onboarding]).
+
+Wallets MUST NOT downgrade to classical ECDH-only note encryption or trial
+decryption when `/registry/v1` lookup, map verification, or ML-KEM-1024
+encapsulation fails.
 
 ## On-chain registration encoding (`ZKR1`)
 
@@ -437,18 +450,28 @@ block spacing [^zip-0218]), `PUBLISH_INTERVAL_BLOCKS = 4` (100 seconds), and
   `vOpaquePayloads` bytes for every block since `activation_height`.
 * **Catch-up behavior.** While catching up after startup or a chain
   reorganization, a query host MUST return HTTP `503 Service Unavailable`
-  rather than serving a partial or intermediate-replay publication. The
-  publication gate MUST remain closed until replay reaches the target canonical
-  anchor and all native P8 sessions for that anchor are prepared.
+  for `/registry/v1/*` rather than serving a partial or intermediate-replay
+  publication. The Registry catch-up gate (`registry_catching_up`) MUST remain
+  independent of any co-located Payment Discovery gate (`discovery_catching_up`)
+  so that a Discovery replay or error does not take `/registry/v1/*` offline.
+  The Registry gate MUST remain closed until replay reaches the target
+  canonical anchor and all active Registry artifacts for that anchor are
+  committed and verified.
 * **Reorganization handling.** On a chain reorganization to common ancestor
   height $h_{\text{common}} \ge h_{\text{anchor}} - 1000$, the publisher MUST
   retain all canonical registrations at heights $\le h_{\text{common}}$
   (inclusively), discard registrations from heights $> h_{\text{common}}$,
   restore `running_hash` to its value after block $h_{\text{common}}$, and
-  replay the canonical replacement chain before resuming publication.
-* **Table lifecycle states.** Let `close_height` be the height of the block
-  that filled the 20,480th entry of a table (`entries_count == 20480`). At
-  publication anchor $h_{\text{anchor}}$:
+  replay the canonical replacement chain before resuming publication. If the
+  reorganization rolls back past `activation_height`, the publisher MUST reset
+  to its pre-activation state cleanly rather than latching in an error state.
+* **Table lifecycle states vs. rank confirmation finality.** Let `close_height`
+  be the height of the block that filled the 20,480th entry of a table
+  (`entries_count == 20480`). A key's `rank_index` becomes finalized once its
+  *registration block* reaches `FINALITY_DEPTH_BLOCKS = 1000` confirmations
+  ($h_{\text{anchor}} - h_{\text{reg}} \ge 1000$), whereas the enclosing table
+  becomes immutable (`"final"`) only once its *closing block* reaches
+  `FINALITY_DEPTH_BLOCKS = 1000`:
   * `"open"`: `entries_count < 20480` (only the highest-indexed table MAY be
     open, and only when the registry is non-empty).
   * `"closed"`: `entries_count == 20480` and
@@ -460,10 +483,27 @@ Once a table reaches `"final"`, its table bytes, `rows_sha256`, and
 `session_id` MUST NOT change. A query host MUST reject any publication attempt
 that mutates a `"final"` table.
 
+Publishers and query hosts MUST grow the table list dynamically up to the
+32-bit rank limit ($2^{32}$ distinct keys, `209,716` tables) rather than
+imposing a fixed table-count cap. Query hosts SHOULD maintain a bounded LRU
+cache of prepared PIR tables and execute cold-table disk reads and PIR
+preprocessing outside the publication-state lock.
+
 ## Direct-addressed PIR table geometry
 
-The registry uses the native P8 `reinspiring` single-server PIR profile
-(`reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1`):
+The registry uses the production native P8 `reinspiring` single-server PIR
+profile (`reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1`). Implementations MAY
+use the distinct non-production profile `mock-insecure-test-p8-v1` solely for
+local testing; production clients and query hosts MUST reject maps or engines
+whose profile does not match `reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1`.
+
+For the production native P8 profile, deterministic data-independent seeds are
+derived per network as:
+
+$$\begin{aligned}
+\mathsf{query\_masks\_seed} &= \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/native-p8/query-masks\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}}) \\
+\mathsf{packing\_setup\_seed} &= \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/native-p8/packing-setup\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}})
+\end{aligned}$$
 
 * `TABLE_ROWS_COUNT = 4096` rows per table.
 * `ROW_BYTES = 8192` bytes per row (`TABLE_BYTES = 33,554,432` = `32 MiB` raw).
@@ -510,26 +550,67 @@ publications (`[active, previous]`) so in-flight client queries across a
 
 ### `GET /registry/v1/map`
 
-Returns HTTP `200 OK` with `Cache-Control: no-store`, header `X-Map-Sha256`
-containing the 64-character lowercase hex SHA-256 of the response body, and a
-compact canonical JSON body (no insignificant whitespace) with fields:
+Uses a Head + Chunks representation (`MAP_CHUNK_DESCRIPTORS_MAX = 256` table
+descriptors per chunk) so the map head stays bounded as the registry grows up
+to $2^{32}$ entries. Returns HTTP `200 OK` with `Cache-Control: no-store`,
+header `X-Map-Sha256` containing the 64-character lowercase hex SHA-256 of the
+response body, and a compact canonical JSON body (no insignificant whitespace)
+with keys emitted in the exact order listed below:
 
 * `protocol`: `"ironwood-registry-pir-v1"`
-* `profile`: `"reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1"`
-* `network`: network identifier string (e.g. `"main"`, `"test"`, `"regtest"`)
+* `profile`: `"reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1"` (or
+  `"mock-insecure-test-p8-v1"` in non-production tests only)
+* `network`: network identifier string (e.g. `"mainnet"`, `"testnet"`, `"regtest"`)
 * `genesis_hash`: 64-char lowercase hex
 * `activation_height`: `u32`
 * `anchor_height`: `u32`
 * `anchor_hash`: 64-char lowercase hex
-* `total_entries_count`: `u32`
+* `total_entries_count`: `u64` (up to $2^{32}$ distinct registered keys)
 * `running_hash`: 64-char lowercase hex
-* `tables`: array of descriptors ordered by `table_index = 0, 1, ...`, each
-  containing `table_index`, `entries_count`, `state` (`"open"`, `"closed"`, or
-  `"final"`), `rows_sha256`, `public_sha256`, and `session_id`.
+* `chunk_size`: `u32` (`256`)
+* `chunks_count`: `u32` (number of chunks covering all tables)
+* `chunk_sha256s`: array of `chunks_count` 64-char lowercase hex SHA-256
+  digests ordered by `chunk_id = 0, 1, ...`
+* `tail_chunk_id`: `u32` or `null` (`chunks_count - 1`, or `null` when empty)
+* `tables`: inline array of descriptors for the tail chunk (at most `256`
+  entries, empty iff `chunks_count == 0`), ordered by `table_index`. Each
+  descriptor emits keys in the exact order: `table_index`, `entries_count`,
+  `state` (`"open"`, `"closed"`, or `"final"`), `rows_sha256`, `public_sha256`,
+  and `session_id`.
 
-Each table's 32-byte `session_id` is content-addressed:
+Each table's 32-byte `session_id` is content-addressed and domain-separated by
+`PROTOCOL_ID || 0x00` (`"ironwood-registry-pir-v1\0"`):
 
-$$\mathsf{session\_id} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/session\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{table\_index}_{\text{LE}} \mathbin{\|} \underline{\mathsf{rows\_sha256}} \mathbin{\|} \underline{\mathsf{public\_sha256}})$$
+$$\mathsf{session\_id} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/session\textbackslash0"} \mathbin{\|} \text{"ironwood-registry-pir-v1\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{table\_index}_{\text{LE}} \mathbin{\|} \underline{\mathsf{rows\_sha256}} \mathbin{\|} \underline{\mathsf{public\_sha256}})$$
+
+### `GET /registry/v1/map/chunks/{chunk_id}`
+
+Accepts a canonical unsigned decimal `chunk_id` (no leading zeros except `"0"`,
+no signs; HTTP `400` otherwise) and returns the compact canonical JSON chunk
+document with keys in the exact order `protocol`, `genesis_hash`, `chunk_id`,
+`chunk_size` (`256`), and `tables` (up to `256` contiguous descriptors covering
+`table_index` from `chunk_id * 256`). Returns `Cache-Control: public, max-age=31536000, immutable`
+when every table in the chunk has state `"final"`, or `Cache-Control: no-store`
+otherwise. Returns HTTP `404` if `chunk_id >= chunks_count`, or HTTP `503`
+while `registry_catching_up` is set. Clients MUST verify the chunk's SHA-256
+against `chunk_sha256s[chunk_id]` from the verified map head.
+
+### `GET /registry/v1/rank/{digest}`
+
+Accepts a 64-character lowercase hex key digest $\underline{\mathsf{D}}$
+(HTTP `400` otherwise) and queries the active publication's sorted 36-byte
+`(digest(32) || rank_index(u32 LE))` rank index. Returns HTTP `200 OK` with
+`Cache-Control: no-store` and JSON fields `digest`, `rank_index`,
+`table_index`, `anchor_height`, and `anchor_hash`, HTTP `404` if the digest is
+not confirmed in the active publication, or HTTP `503` while
+`registry_catching_up` is set.
+
+Because this endpoint is unencrypted and reveals which digest the caller asked
+about, it is intended for self-registration confirmation only. After receiving
+a candidate `rank_index`, a wallet MUST execute a private PIR lookup on
+`/registry/v1/query` verifying `entry.ek == own_ek` and
+`entry.rank_index == rank_index` before minting or displaying a short PQ
+receiver.
 
 ### `GET /registry/v1/public/{session_id}`
 
@@ -545,7 +626,7 @@ Accepts an exact 28,212-byte `application/octet-stream` body consisting of a
 10,292-byte reply (echoing the 52-byte header followed by the 10,240-byte
 encrypted reply), HTTP `409 Conflict` for unknown `session_id`, HTTP `413` or
 `400` for malformed framing, HTTP `429 Too Many Requests` under overload, or
-HTTP `503 Service Unavailable` while catching up.
+HTTP `503 Service Unavailable` while `registry_catching_up` is set.
 
 ## Client lookup procedure
 
@@ -554,14 +635,20 @@ $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}}, \underline{\mathsf{D}}, \ma
 and an independently trusted chain view $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
 
 1. Fetch `GET /registry/v1/map` with a bounded response read. Verify
-   `X-Map-Sha256`, compact canonical JSON round-trip, `genesis_hash`,
-   `anchor_hash`, and freshness: `anchor_height` MUST equal the latest
-   4-block publication tick at or below $h_{\text{tip}} - 2$ (allowing at most
-   one tick of lag).
+   `X-Map-Sha256`, `profile == "reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1"`
+   (rejecting test-only profiles), compact canonical JSON round-trip,
+   `genesis_hash`, `anchor_hash`, and tick-aligned freshness:
+   `anchor_height` MUST equal
+   `latest_publish_anchor(tip_height - 2, activation_height)` (the latest
+   4-block publication tick at or below $h_{\text{tip}} - 2$, allowing at most
+   one 4-block tick of lag).
 2. Verify `rank_index < total_entries_count`. If not, fail cleanly (the key is
    not yet confirmed at this tick).
-3. Compute `(table_index, row_index, slot_index)` from `rank_index`.
-4. Obtain the 45,056-byte public setup for `tables[table_index].session_id`
+3. Compute `(table_index, row_index, slot_index)` from `rank_index`. If
+   `table_index` lies outside the inline tail chunk in `tables`, fetch
+   `GET /registry/v1/map/chunks/{floor(table_index / 256)}` and verify its
+   SHA-256 against `chunk_sha256s`.
+4. Obtain the 45,056-byte public setup for the target table's `session_id`
    (from local cache if `"final"`, otherwise via `GET /registry/v1/public/{session_id}`),
    and verify its exact length and `public_sha256`.
 5. Send one encrypted `POST /registry/v1/query` for `row_index`. On HTTP `409`
@@ -573,6 +660,9 @@ and an independently trusted chain view $(h_{\text{tip}}, \underline{\mathsf{anc
    * `entry.ek` passes FIPS 203 § 7.2 validation (all 1,024 coefficients `< 3329`),
    * $\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{entry.ek}) = \underline{\mathsf{D}}$.
 7. Cache $(\underline{\mathsf{D}} \mapsto \mathsf{entry.ek})$ locally.
+
+If any step fails, the client MUST report an error rather than downgrading to
+classical ECDH-only encryption.
 
 ## Companion Payment Discovery PIR (`/discovery/v1`)
 
@@ -650,25 +740,33 @@ Each prepared `32 MiB` native P8 `reinspiring` table occupies approximately
 `160.17 MiB` of resident server memory (`~8.01 KiB` per registered key across
 `20,480` keys, a `5.23x` amplification over the 1,568-byte key). Under the
 fixed `1,600`-byte ZIP 317 fee policy in [^opaque-payloads] (flat `5` logical
-actions per Action: $1 + \lceil 1600 / 500 \rceil = 5$, at ZIP 2009's
-1,000-zatoshi marginal fee [^zip-2009]), a `ZKR1` registration action costs
-`5,000` zatoshis:
+actions per Action: $1 + \lceil 1600 / 500 \rceil = 5$), the fee depends on
+the active marginal fee per logical action (`1,000 zat/LA` under ZIP 2009
+[^zip-2009], vs. `5,000 zat/LA` under currently active ZIP 317 prior to
+ZIP 2009 activation):
 
-* Registering 1,000,000 spam keys (`+7.64 GiB` of permanent PIR server RAM)
-  costs `50 ZEC` under conventional fee policy (`5 ZEC` per 100,000 users), or
-  `0 ZEC` for a colluding miner because ZIP 317 is not enforced by consensus.
-* Saturating ZIP 218's 330 Ironwood actions per block at 25-second spacing
-  would add up to 1,140,480 keys per day (`~8.71 GiB/day`, `~3.10 TiB/year` of
-  permanent PKI PIR RAM) at `57.02 ZEC/day`.
+* **Per `ZKR1` action (incremental):** `5 LA` = `5,000` zatoshis (ZIP 2009)
+  or `25,000` zatoshis (active ZIP 317).
+* **Solo self-funded `ZKR1` transaction (2 Ironwood actions: funding/change
+  plus registration):** `10 LA` = `10,000` zatoshis (ZIP 2009) or `50,000`
+  zatoshis (active ZIP 317).
+* **8-action `ZKR1` batch bundle:** `40 LA` = `40,000` zatoshis (ZIP 2009) or
+  `200,000` zatoshis (active ZIP 317); with one additional shielded
+  funding/change action, `45 LA` = `45,000` zatoshis (ZIP 2009) or `225,000`
+  zatoshis (active ZIP 317).
+* **1,000,000 spam keys (`+7.64 GiB` of permanent PIR server RAM):** `50 ZEC`
+  (ZIP 2009) or `250 ZEC` (active ZIP 317) under conventional fee policy (`5 ZEC`
+  / `25 ZEC` per 100,000 users), or `0 ZEC` for a colluding miner because
+  ZIP 317 is not enforced by consensus.
+* **ZIP 218 saturation (330 Ironwood actions/block at 25 s spacing):** up to
+  1,140,480 keys per day (`~8.71 GiB/day`, `~3.10 TiB/year` of permanent PKI
+  PIR RAM) at `57.02 ZEC/day` (ZIP 2009) or `285.12 ZEC/day` (active ZIP 317).
 
 By contrast, Payment Discovery PIR spans are ephemeral and can be expired once
 old spans fall outside the wallet sync window. Relying on ZIP 317 directly
 requires no additional consensus rule beyond Opaque Action Payloads for
-Ironwood, prices solo self-funded `ZKR1` registration at `5,000` zatoshis
-(`40,000` zatoshis for an 8-action batch), and imposes a `50 ZEC` conventional
-fee per million spam keys plus one shielded proof per action. Whether
-miner-bypassed stuffing warrants any future consensus-level bound remains an
-open operational question (see [Open Issues]).
+Ironwood. Whether miner-bypassed stuffing warrants any future consensus-level
+bound remains an open operational question (see [Open Issues]).
 
 
 # Security Considerations
@@ -741,18 +839,31 @@ The reference implementation includes deterministic test coverage for:
   (`20,479 -> 20,480`) boundaries, strict `0x00` negative-space padding,
   depth-1,000 reorg truncation/replay, and live native P8 HTTP round-trips.
 
-Frozen cross-implementation hex vectors for `KeyDigest`, `ShortReceiver`,
-`MapDocument`, and `DiscoveryEntry` will be added before this draft moves to
-Proposed status.
+Frozen cross-implementation hex vectors (generated from `ironwood-shared`
+with `genesis_hash = 0x10^32`, `ek` constructed by `make_valid_ek(1)` where
+12-bit coefficient pairs use `c0 = (i * 7 + 13) mod 3329`,
+`c1 = (i * 11 + 18) mod 3329` for pair `i in 0..512` and `rho = 0x04^32`,
+`table_index = 0`, `entries_count = 1`, `state = "open"`,
+`rows_sha256 = 0x20^32`, `public_sha256 = 0x30^32`, `network = "mainnet"`,
+`activation_height = 100`, `anchor_height = 104`, `anchor_hash = 0x40^32`,
+`running_hash = SHA-256("zcash/ironwood/registry/v1/hash\0" || 0x00^32 || digest)`):
+
+| Field | Hex value |
+| --- | --- |
+| `digest` | `6bc21fe4bab66bda5947425105b06566fc12470ce0185adbac1d694b44ad34ac` |
+| `session_id` | `f8248b9b9f7e67ba69714beee84d0a342e8ef55044320d577beb1cb20d282eee` |
+| `map_sha256` (`X-Map-Sha256`) | `ec9f28f5b1994f90451a64b9bb814d98d8f565b1f40604a297e3ebb6301d1c26` |
 
 
 # Open Issues
 
 * **Miner-bypassed PKI DRAM stuffing.** The flat `5` logical-action fee policy
-  in [^opaque-payloads] prices `ZKR1` registrations at `5,000` zatoshis per key
-  (`50 ZEC` per million spam keys) under conventional mempool policy, with zero
-  extra consensus changes. Evaluate whether a colluding miner bypassing
-  conventional fees poses a practical operational risk at deployment scale.
+  in [^opaque-payloads] prices each incremental `ZKR1` action at `5,000`
+  zatoshis (`50 ZEC` per million spam keys) under ZIP 2009 (`1,000 zat/LA`), or
+  `25,000` zatoshis (`250 ZEC` per million spam keys) under currently active
+  ZIP 317 (`5,000 zat/LA`), with zero extra consensus changes. Evaluate whether
+  a colluding miner bypassing conventional fees poses a practical operational
+  risk at deployment scale.
 * **Archival availability of pruned vOpaquePayloads entries.** Decide whether
   `ZKR1` registrations remain in prunable `vOpaquePayloads` (relying on
   archival nodes and verified `"final"` table snapshots) or require a
