@@ -122,8 +122,9 @@ immediately over messaging, NFC, or animated QR codes, and register a reusable
   to authenticate the recipient's payment request.
 * **Zero-balance static 79-byte QR registration.** Users who want a compact
   79-byte short PQ receiver must fund a dedicated shielded `ZKR1` transaction
-  (`5` logical actions = `5,000` zatoshis at ZIP 2009's `1,000` zat/LA under
-  the flat `5 LA/action` fee policy of [^opaque-payloads]).
+  (a real 2-action tx = `10` logical actions: `10,000` zatoshis at ZIP 2009's
+  `1,000` zat/LA, or `50,000` zatoshis at currently active ZIP 317's `5,000`
+  zat/LA, under the flat `5 LA/action` fee policy of [^opaque-payloads]).
 
 
 # Privacy Implications
@@ -139,8 +140,10 @@ immediately over messaging, NFC, or animated QR codes, and register a reusable
   link the transparent funding graph directly to $\underline{\mathsf{ek}}$.
   Wallets SHOULD fund `ZKR1` transactions exclusively from shielded notes.
 * **Batch ordering.** When a wallet registers multiple keys in one dedicated
-  `ZKR1` bundle (`1..=8` actions, `40 LA` = `40,000` zatoshis at `1,000`
-  zat/LA), sorting distinct keys in ascending order of
+  `ZKR1` bundle (`1..=8` actions: `5 LA` incremental per action; `40 LA` for
+  an 8-action bundle = `40,000` zatoshis under ZIP 2009 or `200,000` zatoshis
+  under active ZIP 317, or `45 LA` = `45,000` / `225,000` zatoshis with one
+  funding/change action), sorting distinct keys in ascending order of
   $\underline{\mathsf{D}}$ avoids leaking local key-generation order.
 
 
@@ -182,19 +185,26 @@ zcash:<address>?req-pqek=<base64url_ek>[&amount=...][&memo=...]
   $\underline{\mathsf{ek}}$.
 * **Canonical decoding and validation.** A sending wallet decoding `req-pqek`
   MUST:
-  1. Reject URIs containing duplicate `req-pqek` parameters or unrecognized
-     `req-*` parameters.
-  2. Reject any `<base64url_ek>` whose length is not exactly `2,091` characters
+  1. Validate the `<address>` Bech32m human-readable part against the allowed
+     set (`u`, `utest`, `uregtest`, and temporary prototype HRPs `upq`,
+     `utestpq`, `uregtestpq`). ZIP 316 Unified Address typecodes are the
+     normative target encoding; standalone `upq`/`utestpq`/`uregtestpq` are
+     temporary prototype and regtest encodings only.
+  2. Reject URIs containing an `address` query parameter, any `.`-indexed
+     parameter (such as `req-pqek.1`), duplicate `req-pqek` parameters, or
+     unrecognized `req-*` parameters.
+  3. Reject any `<base64url_ek>` whose length is not exactly `2,091` characters
      or whose Base64url decoding is non-canonical (non-zero trailing unused
      bits in the final character).
-  3. Validate the decoded 1,568-byte $\underline{\mathsf{ek}}$ against
+  4. Validate the decoded 1,568-byte $\underline{\mathsf{ek}}$ against
      FIPS 203 § 7.2 [^fips-203] (every 12-bit coefficient of $\hat{t}$ — all
      1,024 coefficients — strictly less than 3,329).
-  4. If `<address>` also carries a key digest commitment, verify that
+  5. If `<address>` also carries a key digest commitment, verify that
      $\underline{\mathsf{D}}(\underline{\mathsf{ek}})$ equals that digest.
 * **Fail-closed downgrade prohibition.** A sending wallet MUST NOT ignore
-  `req-pqek` or downgrade a payment request containing `req-pqek` to ECDH-only
-  note encryption.
+  `req-pqek` or downgrade a payment request containing `req-pqek` (or an
+  address carrying an external hybrid receiver derived from the wallet's hybrid
+  ZIP 32 subtree) to classical ECDH-only note encryption.
 
 Full-key requests are the RECOMMENDED default for newly initialized
 zero-balance wallets, one-off private payments, and receiving funds while an
@@ -216,7 +226,9 @@ When a sender funds a single-use bearer gift account (such as a ZIP 324
 wallet:
 
 1. The recipient's wallet MUST generate an independent permanent seed, Ironwood
-   receiver, and ML-KEM-1024 keypair unrelated to the bearer gift secret.
+   receiver (from the isolated hybrid ZIP 32 subtree matching
+   [^hybrid-mlkem1024]), and ML-KEM-1024 keypair unrelated to the bearer gift
+   secret.
 2. The wallet sweeps the gift into its own shielded receiver and waits for
    settlement (RECOMMENDED minimum: 10 confirmations) before presenting the
    gift as claimed.
@@ -235,22 +247,27 @@ When a funded wallet chooses to register a reusable 79-byte short PQ receiver:
    (`"ZKR1"(4) || ek(1,568) || 0x00^28`) and zero payment outputs to the
    registrant.
 3. Continue using `req-pqek` payment requests until the registration block
-   reaches confirmation depth. RECOMMENDED thresholds at 25-second spacing are
-   at least **10 inclusive confirmations** (~4.2 minutes) for everyday mobile
-   short QR display and **1,000 inclusive confirmations** (~6.9 hours,
-   `FINALITY_DEPTH_BLOCKS` in [^pki-pir]) before printing or engraving
-   permanent physical signage. (First private self-lookup against
-   `/registry/v1` becomes possible at **3 inclusive confirmations**, once the
-   registration block falls at or below `anchor_height = tip - 2` and a 4-block
-   publication tick completes.)
-4. Once confirmed, determine `rank_index` from the canonical chain or
-   `/registry/v1/map` and perform one self-check lookup against `/registry/v1`
-   verifying `entry.ek == own_ek` and `entry.rank_index == rank_index`.
-5. Only after this self-check succeeds MAY the wallet display its 79-byte short
-   PQ receiver (`164`-character ZIP 316 Unified Address). If a reorganization
-   shifts an unfinalized `rank_index`, senders checking
-   $\underline{\mathsf{D}}$ fail safely without loss of funds, and the
-   recipient refreshes its displayed `rank_index` after confirmation.
+   reaches confirmation depth. Distinguish *rank confirmation finality*
+   (`FINALITY_DEPTH_BLOCKS = 1,000` confirmations of the registration block
+   itself) from *table sealing immutability* (1,000 confirmations of the block
+   that closed the enclosing 20,480-key table in [^pki-pir]). RECOMMENDED
+   thresholds at 25-second spacing are at least **10 inclusive confirmations**
+   (~4.2 minutes) for everyday mobile short QR display and **1,000 inclusive
+   confirmations** (~6.9 hours) before printing or engraving permanent physical
+   signage. (First confirmation lookup against `/registry/v1` becomes possible
+   at **3 inclusive confirmations**, once the registration block falls at or
+   below `anchor_height = tip - 2` and a 4-block publication tick completes.)
+4. Once confirmed, query `GET /registry/v1/rank/{digest}` (or read the
+   canonical chain) to obtain a candidate `rank_index`, and then perform one
+   mandatory private PIR self-lookup against `/registry/v1/query` verifying
+   `entry.ek == own_ek` and `entry.rank_index == rank_index`.
+5. Only after this private PIR self-check succeeds MAY the wallet display its
+   79-byte short PQ receiver (normatively a `164`-character ZIP 316 Unified
+   Address; standalone `upq`/`utestpq`/`uregtestpq` Bech32m is temporary
+   prototype encoding only). If a reorganization shifts an unfinalized
+   `rank_index`, senders checking $\underline{\mathsf{D}}$ fail safely
+   without loss of funds or ECDH downgrade, and the recipient refreshes its
+   displayed `rank_index` after confirmation.
 
 ## Normative wallet privacy rules
 
@@ -277,10 +294,13 @@ permanent PIR server memory whenever a static 79-byte QR code is unnecessary.
 
 Self-funded `ZKR1` registration keeps the ecosystem stack small and avoids
 extra anti-abuse, token, or relay infrastructure. With `req-pqek` handling
-immediate zero-balance onboarding and ZIP 317 pricing a solo shielded `ZKR1`
-registration at `5` logical actions (`5,000` zatoshis at `1,000` zat/LA;
-`40` logical actions for an 8-action batch), funding registration from a user's
-own shielded balance avoids introducing third-party operator trust boundaries.
+immediate zero-balance onboarding and ZIP 317 pricing a solo self-funded
+`ZKR1` registration (a 2-action tx: funding/change plus registration) at `10`
+logical actions (`10,000` zatoshis under ZIP 2009's `1,000` zat/LA or `50,000`
+zatoshis under currently active ZIP 317's `5,000` zat/LA; `5 LA` incremental
+per `ZKR1` action; `40 LA` for an 8-action bundle, or `45 LA` with a
+funding/change action), funding registration from a user's own shielded balance
+avoids introducing third-party operator trust boundaries.
 
 
 # Security Considerations

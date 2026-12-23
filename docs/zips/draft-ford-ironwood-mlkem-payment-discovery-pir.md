@@ -101,14 +101,19 @@ This ZIP specifies Payment Discovery PIR (`ironwood-discovery-pir/v1`,
   `action_pos` values to `wallet-pir` Enhance PIR (`/enhance/v1/query`, `653 B`)
   to retrieve full notes, memos, and `outCiphertext` privately—with zero
   compact-block scans and zero `GetTransaction` calls.
-* **Bucket-row 4k8 segments.**
-  Spans partition entries into `n_buckets` power-of-two buckets (`1..=64`),
-  search placement seeds `0..64` for collision-free packing (`<= 4` entries per
-  row, mean load $\lambda = 0.50$, 64-seed overflow probability
-  $1.15 \times 10^{-19}$), and spill only colliding buckets deterministically
-  into up to `8` segments (`MAX_SEGMENTS = 8`). Duplicate tags remain intact in
-  ordinal order; `epoch_id` is mixed into placement; and hits, misses, and
-  dummy lookups produce identical query counts.
+* **Per-tag capped 4k8 bucket-row segments plus lossless public spill.**
+  Spans partition entries into exact `n_buckets` power-of-two buckets
+  (`1..=64`), admit at most `K = 4` entries per tag into primary PIR tables
+  (`DISCOVERY_TAG_CAP_PER_SPAN = 4`), search placement seeds `0..64` for
+  collision-free packing (`<= 4` entries per row, mean load $\lambda = 0.50$,
+  64-seed overflow probability $1.15 \times 10^{-19}$), pack up to `8`
+  segments per bucket (`MAX_SEGMENTS = 8`, smallest-seed min-spill
+  tie-breaking), and place any excess (5th+ duplicate tag or post-segment-7
+  overflow) into a canonical, bounded Public Spill File (`<= 4,202,536 B`)
+  served at `GET /discovery/v1/spill/{spill_sha256}` and fetched uniformly by
+  every wallet whenever `spill_entries_count > 0`. Every accepted entry is
+  always recoverable regardless of tag distribution, and hits, misses, and
+  dummy lookups produce identical query transcripts.
 * **Canonical ironwood-hybrid-mlkem1024-v1 KDF and NU9 payload commitments.**
   Uses `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` (fixed `1,600` bytes, no length
   prefix) and personalizations `ZakuraIwHybKemSd`, `ZakuraIwHybOvk__`,
@@ -141,11 +146,15 @@ four design challenges:
    recover mixed-transaction ids via Transparent Txid Display PIR when needed,
    and resolve spend state/witnesses via Nullifier PIR or on-demand witness
    queries.
-2. **Eliminating public overflow lists and collision metadata leakage.**
-   Separate public overflow files grow under targeted single-tag flooding.
-   Using `4k8` bucket-row segment tables (`n_buckets <= 64`, `MAX_SEEDS = 64`,
-   `MAX_SEGMENTS = 8`), every valid entry—including duplicate tags in canonical
-   order—lives inside uniform `4,096 x 8,192 B` PIR tables.
+2. **Bounding per-tag table occupancy without dropping entries or halting.**
+   An unbounded duplicate-tag flood against a single tag would exhaust an
+   8-segment bucket and halt publication for every wallet. Enforcing a per-tag
+   primary admission cap of `K = 4` inside `4k8` bucket-row segment tables
+   (`n_buckets <= 64`, `MAX_SEEDS = 64`, `MAX_SEGMENTS = 8`) paired with a
+   lossless, bounded Public Spill File (`<= 4,202,536 B`) fetched uniformly by
+   all wallets whenever non-empty guarantees that publication succeeds for
+   arbitrary tag distributions without losing a single payment or revealing
+   whether a wallet matched a spilled tag.
 3. **Adaptive sealing at 25-second block spacing.** Under ZIP 218 [^zip-0218],
    330 Ironwood actions per block can occur every 25 seconds (`3,456`
    blocks/day). Sealing spans at `2,048` indexed actions (mean load `0.50`
@@ -182,10 +191,12 @@ four design challenges:
 * **Private single-server retrieval:** Under the security of the native P8
   `reinspiring` PIR scheme, a query host cannot determine which of the 4,096
   rows in a `(bucket, segment)` table a client queried.
-* **Uniform hit/miss transcripts with zero overflow list:** Every client scans
-  all segments in its bucket (issuing one query per segment and sending dummy
-  lookups to preserve equal query counts when desired). Hits, misses, and
-  duplicate-tag floods reveal no overflow fetch and no extra round-trip.
+* **Uniform hit/miss transcripts with bounded uniform spill fetch:** Every
+  client scans all segments in its bucket (issuing one query per segment and
+  sending dummy lookups to preserve equal query counts when desired). Whenever
+  a span has `spill_entries_count > 0`, every wallet fetches the canonical
+  public spill file uniformly regardless of its watched tags, so hits, misses,
+  and duplicate-tag floods reveal no recipient-dependent round-trip.
 * **Zero GetTransaction metadata leak on matches:** Matching entries already
   contain `action_pos`, `nullifier`, `cmx`, `ephemeral_key`, and
   `encCiphertext[0..52]`. Full note/memo/outCiphertext recovery proceeds via
@@ -272,10 +283,12 @@ silently overwritten.
    `action_pos`, `nullifier`, `cmx`, `ephemeral_key`, and
    `encCiphertext[0..52]` so wallets execute zero compact-block scans and zero
    `GetTransaction` calls on matches.
-4. **Fixed bucket-row segments:** Publishers MUST place every valid entry into
-   deterministic `4k8` bucket-row segment tables (`MAX_BUCKETS = 64`,
-   `MAX_SEEDS = 64`, `MAX_SEGMENTS = 8`), failing closed rather than dropping
-   an entry if a bucket exceeds `8` segments.
+4. **Lossless bounded bucket-row plus spill placement:** Publishers MUST place
+   every valid entry into deterministic `4k8` bucket-row segment tables
+   (`K = 4` per tag in primary tables, `MAX_BUCKETS = 64`, `MAX_SEEDS = 64`,
+   `MAX_SEGMENTS = 8`) or the span's canonical Public Spill File
+   (`<= 4,202,536 B`), preserving `entries_count == pir_entries_count + spill_entries_count`
+   so publication never drops an entry or halts on adversarial tag distributions.
 5. **Fail-closed untrusted I/O:** Publishers and clients MUST bound HTTP
    response sizes, verify `X-Map-Sha256`, `public_sha256`, strict `0x00` PIR
    row padding, canonical `(bucket, segment)` contiguity, and trusted chain
@@ -350,8 +363,13 @@ digest commitments without a list length prefix) with no cleartext type prefix:
 Every discovery publisher tracks each block's starting global Ironwood
 commitment-tree size `trees.ironwood.size` and advances `action_pos` across
 coinbase (including any consensus-valid ordinary Variant 2 coinbase, which is
-skipped without failing block ingestion), Variant 0, and Variant 2 bundles in
-strict `(tx_index, action_index)` order. For each non-coinbase Variant 2
+skipped without failing block ingestion), Variant 0, Variant 2, and any
+unknown future `bundleVariant` bundles (skipped while advancing `action_pos`
+rather than stalling block ingestion) in strict `(tx_index, action_index)`
+order. For Variant `(4, 2)` wire framing (`n * 1,600` bytes with no length
+prefix), publishers and Enhance-compatible readers validate outer ZIP 248 maps
+and recompute the Variant-2 `txid` commitment using `ZTxIdIrnPaylLeaf`,
+`ZTxIdIrnPaylList`, and `ZTxIdIrnV2Effect`. For each non-coinbase Variant 2
 action:
 
 1. Reject any Variant 2 bundle whose action payload length is not `1,600` bytes.
@@ -362,6 +380,13 @@ action:
 4. Extract `kem_ct`, `tag`, `(height, tx_index, action_index)`, global
    `action_pos`, `nullifier`, `cmx`, `ephemeral_key`, and
    `encCiphertext[0..52]` into a `1,768`-byte `DiscoveryEntry`.
+
+**Sender `"ZKR1"` prefix-avoidance rule.** Because discovery indexers skip
+every payload whose first 4 bytes equal `"ZKR1"` (`2^-32` probability for a
+uniform ciphertext prefix), a sender constructing a payment payload MUST check
+`kem_ct[0..4]` after `ML-KEM.Encaps`. If `kem_ct[0..4] == "ZKR1"`, the sender
+MUST re-encapsulate with fresh randomness until `kem_ct[0..4] != "ZKR1"` before
+writing the opaque payload.
 
 ## Discovery tag derivation
 
@@ -380,6 +405,23 @@ along that bilateral channel SHOULD use monotonic counter $c \ge 1$:
 
 $$\mathsf{tag}_c = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ss}} \mathbin{\|} c_{\text{u64 LE}})$$
 
+### Private self-change tag (`change_tag`)
+
+For shielded change outputs paying back to the sender's own wallet without
+exposing a reusable public `tag_0`, wallets derive a dedicated change-tag key
+from $\underline{\mathsf{sk\_hybrid}}$ using personalization
+`"ZakuraIwChgTagKy"`:
+
+$$\underline{\mathsf{change\_tag\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwChgTagKy"},\; \underline{\mathsf{sk\_hybrid}})$$
+
+and assign monotonic counter $k \ge 0$ to each self-change output:
+
+$$\mathsf{change\_tag}_k = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})$$
+
+During seed restoration, wallets scan `change_tag_k` sequentially with a
+gap-limit window (e.g., $G = 20$), advancing the window whenever a match
+authenticates under the wallet's own keys.
+
 ## Adaptive count-or-day span sealing and reorganizations
 
 A discovery publisher partitions canonical blocks from `activation_height`
@@ -393,7 +435,9 @@ onward into contiguous, non-overlapping adaptive spans indexed by zero-based
 | `DISCOVERY_SPAN_ENTRIES_HARD_MAX` | `2,377` | Hard cap (`2,048 + 330 - 1` actions in closing block) |
 | `DISCOVERY_MAX_BUCKETS` | `64` | Maximum power-of-two buckets per span |
 | `DISCOVERY_MAX_SEEDS` | `64` | Placement seeds searched per scope / segment (`0..64`) |
-| `DISCOVERY_MAX_SEGMENTS` | `8` | Maximum segments per bucket before failing closed |
+| `DISCOVERY_MAX_SEGMENTS` | `8` | Maximum segments per bucket before spilling to public spill file |
+| `DISCOVERY_TAG_CAP_PER_SPAN` | `4` | Per-tag primary PIR table admission cap (`K = 4`) |
+| `DISCOVERY_SPILL_BYTES_MAX` | `4,202,536` | Upper bound on one span's public spill file (`2,377 * 1,768 B`) |
 | `FINALITY_DEPTH_BLOCKS` | `1,000` | Finality depth matching node rollback ceiling |
 
 ### Deterministic close-after-ingest rule
@@ -406,7 +450,9 @@ Blocks are NEVER split across two spans:
    closed) or extends `end_height = h`.
 3. After ingesting all valid discovery actions of block `h`, set
    `closed = true` iff `entries_count >= 2,048` or
-   `(h - start_height + 1) >= 3,456`.
+   (`entries_count > 0` and `(h - start_height + 1) >= 3,456`). Empty spans do
+   NOT seal on the 1-day (`3,456`-block) timer, preventing idle chains from
+   accumulating empty span descriptors indefinitely.
 
 ### Span lifecycle states
 
@@ -428,9 +474,17 @@ $$\underline{\mathsf{H}}_0 = 0^{32}, \qquad \underline{\mathsf{H}}_{k+1} = \math
 
 A fixed 1,001-slot finality ring buffer indexed by `height mod 1001` enables
 exact rollback and replay for reorganizations up to `FINALITY_DEPTH_BLOCKS`
-while keeping `catching_up = true` (HTTP `503`) until replay completes and all
-segment tables for `anchor_height = tip - 2` (3 inclusive confirmations) are
-prepared.
+while keeping `discovery_catching_up = true` (HTTP `503` on `/discovery/v1/*`
+only, independent of `registry_catching_up` on `/registry/v1/*`) until replay
+completes and all segment tables for `anchor_height = tip - 2` (3 inclusive
+confirmations) are prepared. If a reorganization rolls back past
+`activation_height`, the publisher resets to its pre-activation state cleanly.
+
+Publishers and query hosts grow the span list dynamically (removing any fixed
+span-count cap) using a Head + Chunks map layout (`256` descriptors per chunk)
+and maintain a bounded LRU cache of prepared segment tables with off-lock
+preprocessing. Multi-year span compaction into a cold v2 archive tier is noted
+as future work outside this specification.
 
 ## `DiscoveryEntry` and `4k8` bucket-row segment tables
 
@@ -460,23 +514,51 @@ padding bytes or gaps between occupied slots.
 
 ### Scope-salted bucket-row placement
 
-For a span with `entries_count` valid entries:
+For a span with `entries_count` valid entries (in canonical
+`(height, tx_index, action_index)` order):
 
-1. If `entries_count == 0`, publish `n_buckets = 1`, `scope_seed = 0`, and
-   `tables = []`.
-2. Choose `n_buckets` as the smallest power of two in `1..=64` such that
-   `ceil(entries_count / 2,048) <= n_buckets`.
-3. Define the placement hash:
+1. If `entries_count == 0`, publish `n_buckets = 1`, `scope_seed = 0`,
+   `pir_entries_count = 0`, `spill_entries_count = 0`,
+   `spill_sha256 = SHA-256("")`, and `tables = []`.
+2. Enforce `entries_count <= DISCOVERY_SPAN_ENTRIES_HARD_MAX (2,377)`.
+3. **Per-tag admission cap (`K = 4`).** Admit the first `4` entries per
+   distinct `tag` into primary PIR placement; route the 5th and subsequent
+   entries for any tag directly to the canonical Public Spill File.
+4. Choose `n_buckets` as the exact smallest power of two in `1..=64` such that
+   `ceil(entries_count / 2,048) <= n_buckets` (`discovery_n_buckets_for(entries_count)`).
+   Clients and verifiers MUST reject any descriptor whose `n_buckets` does not
+   equal this exact value.
+5. Define the placement hash:
    $$\mathsf{h}(\mathsf{seed}, \mathsf{tag}) = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/place\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{seed}_{\text{LE}} \mathbin{\|} \mathsf{tag})$$
    $$\mathsf{bucket} = \mathsf{u32\_LE}(h[4..8]) \bmod \mathsf{n\_buckets}, \qquad \mathsf{row} = \mathsf{u32\_LE}(h[0..4]) \bmod 4096$$
-4. Search `seed` in `0..64` for a placement where every `(bucket, row)` holds
-   at most `4` entries. If found, set `scope_seed = seed` and emit one segment
-   (`segment = 0, seed`) per bucket `0..n_buckets`.
-5. Otherwise set `scope_seed = 0`, partition entries into buckets under seed
-   `0`, and inside each bucket pack entries across segments `0, 1, ...` up to
-   `DISCOVERY_MAX_SEGMENTS = 8` (searching `seed in 0..64` per segment to
-   minimize spill while preserving ordinal order of duplicate tags). If any
-   bucket exceeds `8` segments, fail closed.
+6. Search `seed` in `0..64` (smallest seed wins) for a placement of all
+   primary entries where every `(bucket, row)` holds at most `4` entries. If
+   found, set `scope_seed = seed` and emit one segment (`segment = 0, seed`)
+   per bucket `0..n_buckets`.
+7. Otherwise fix `scope_seed = 0`, partition primary entries into buckets
+   under seed `0`, and inside each bucket pack up to `DISCOVERY_MAX_SEGMENTS = 8`
+   segments:
+   * Segment `0` uses fixed seed `0`.
+   * Spill segments `1..=7` pick the smallest `seed in 0..64` that fits all
+     remaining entries, or else the smallest `seed` minimizing leftover spill
+     count.
+   * Any entries still remaining after segment `7` move to the Public Spill
+     File (never halting publication).
+8. Sort all spilled entries canonically by `(tag, height, tx_index, action_index)`,
+   encode contiguous `1,768`-byte `DiscoveryEntry` records (at most
+   `4,202,536` bytes), and compute `spill_sha256` (`SHA-256("")` when empty).
+   Enforce `entries_count == pir_entries_count + spill_entries_count`.
+
+### Native P8 deterministic seeds and profile
+
+Production maps report `profile = "reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1"`.
+Test-only mock engines report `"mock-insecure-test-p8-v1"` and MUST be rejected
+by production clients and query hosts. For the production native P8 profile,
+data-independent seeds are derived as:
+
+$$\mathsf{seed}(\mathsf{purpose}) = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/native-p8\textbackslash0"} \mathbin{\|} \text{"ironwood-discovery-pir/v1\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{purpose})$$
+
+with `purpose` equal to `"query-masks"` or `"packing-setup"`.
 
 ### Content-addressed segment `session_id`
 
@@ -487,31 +569,58 @@ $$\mathsf{session\_id} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery
 ## HTTP wire protocol (`/discovery/v1`)
 
 Query hosts retain a static 2-slot publication ring (`[active, previous]`) and
-MUST return HTTP `503 Service Unavailable` before the first publication or
-while catching up after a reorganization. All entries reside inside fixed
-`4k8` segment tables.
+MUST return HTTP `503 Service Unavailable` on `/discovery/v1/*` before the
+first Discovery publication or while `discovery_catching_up` is set (leaving
+`/registry/v1/*` unaffected).
 
 ### `GET /discovery/v1/map`
 
+Uses a Head + Chunks representation (`MAP_CHUNK_DESCRIPTORS_MAX = 256` span
+descriptors per chunk) so the map head stays bounded as spans accumulate.
 Returns canonical compact JSON (`Cache-Control: no-store`,
-`X-Map-Sha256: <64-char lowercase hex>`) containing:
+`X-Map-Sha256: <64-char lowercase hex>`) with keys emitted in the exact order:
 
 * `protocol`: `"ironwood-discovery-pir/v1"`
-* `profile`: `"reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1"`
+* `profile`: `"reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1"` (or
+  `"mock-insecure-test-p8-v1"` in non-production tests only)
 * `genesis_hash`, `activation_height`, `span_blocks_max` (`3456`),
   `span_entries_target` (`2048`)
-* `anchor_height`, `anchor_hash`, `total_entries_count`, `running_hash`
-* `epochs`: contiguous array of span descriptors, each containing `epoch_id`,
-  `start_height`, `end_height`, `entries_count`, `state`, `n_buckets`,
-  `scope_seed`, and `tables` (sorted strictly by contiguous `(bucket, segment)`,
-  each containing `bucket`, `segment`, `seed`, `entries_count`, `rows_sha256`,
-  `public_sha256`, and `session_id`).
+* `anchor_height`, `anchor_hash`, `total_entries_count` (`u64`), `running_hash`
+* `chunk_size` (`256`), `chunks_count`, `chunk_sha256s` (ordered by
+  `chunk_id = 0, 1, ...`), `tail_chunk_id` (`u32` or `null`)
+* `epochs`: inline array of span descriptors for the tail chunk (at most `256`
+  entries, empty iff `chunks_count == 0`). Each descriptor emits keys in the
+  exact order: `epoch_id`, `start_height`, `end_height`, `entries_count`,
+  `pir_entries_count`, `spill_entries_count`, `spill_sha256`, `state`,
+  `n_buckets`, `scope_seed`, and `tables` (sorted strictly by contiguous
+  `(bucket, segment)`, each containing `bucket`, `segment`, `seed`,
+  `entries_count`, `rows_sha256`, `public_sha256`, and `session_id`).
+
+### `GET /discovery/v1/map/chunks/{chunk_id}`
+
+Accepts a canonical unsigned decimal `chunk_id` (HTTP `400` otherwise) and
+returns compact canonical JSON with keys in the exact order `protocol`,
+`genesis_hash`, `chunk_id`, `chunk_size` (`256`), and `epochs` (up to `256`
+contiguous span descriptors). Returns
+`Cache-Control: public, max-age=31536000, immutable` when every span in the
+chunk is `"final"`, or `Cache-Control: no-store` otherwise. Returns HTTP `404`
+if `chunk_id >= chunks_count`, or HTTP `503` while `discovery_catching_up` is
+set. Clients MUST verify the SHA-256 against `chunk_sha256s[chunk_id]`.
+
+### `GET /discovery/v1/spill/{spill_sha256}`
+
+Accepts a 64-character lowercase hex `spill_sha256` (HTTP `400` otherwise) and
+returns the exact `spill_entries_count * 1,768`-byte canonical Public Spill
+File (`application/octet-stream`, `Cache-Control: public, max-age=31536000, immutable`),
+HTTP `409 Conflict` if unknown or evicted from the `[active, previous]` ring,
+or HTTP `503` while `discovery_catching_up` is set.
 
 ### `GET /discovery/v1/setup/{session_id}`
 
 Returns the exact `45,056`-byte native P8 public setup for `session_id`
 (`Cache-Control: public, max-age=31536000, immutable`), HTTP `400` on invalid
-hex, HTTP `409 Conflict` if unknown/evicted, or HTTP `503` while catching up.
+hex, HTTP `409 Conflict` if unknown/evicted, or HTTP `503` while
+`discovery_catching_up` is set.
 
 ### `POST /discovery/v1/query/{session_id}`
 
@@ -520,7 +629,7 @@ Accepts an exact `28,212`-byte `application/octet-stream` body
 `200 OK` with an exact `10,292`-byte reply echoing the 52-byte header followed
 by the `10,240`-byte encrypted reply, HTTP `409` for evicted `session_id`, HTTP
 `400`/`413` for malformed framing, HTTP `429` under overload, or HTTP `503`
-while catching up.
+while `discovery_catching_up` is set.
 
 ## Client scanning, Enhance PIR handoff, and canonical hybrid KDF
 
@@ -528,18 +637,26 @@ Given watched tags and an independently trusted chain view
 $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
 
 1. **Map and freshness verification.** Fetch `GET /discovery/v1/map` (bounded
-   at `4 MiB`). Verify `X-Map-Sha256`, canonical compact JSON round-trip, span
-   contiguity, `(bucket, segment)` contiguity, `session_id` derivations,
-   `genesis_hash`, `anchor_hash`, and freshness (`anchor_height` within one
-   tick lag of `tip - 2`).
-2. **Bucket-row segment queries.** For each unscanned non-empty span and each
-   watched `tag`, compute `bucket` using `scope_seed` and `n_buckets`. For
-   every segment in that bucket, compute `row_index` using that segment's
-   `seed`, fetch/verify the `45,056`-byte public setup, send one
+   at `4 MiB`). Verify `X-Map-Sha256`, `profile == "reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1"`
+   (rejecting test-only profiles), canonical compact JSON round-trip, span
+   contiguity, exact `n_buckets == discovery_n_buckets_for(entries_count)`,
+   `entries_count == pir_entries_count + spill_entries_count`,
+   `(bucket, segment)` contiguity, `session_id` derivations, `genesis_hash`,
+   `anchor_hash`, and freshness (`anchor_height` within one tick lag of
+   `tip - 2`). Fetch any needed older chunks from
+   `GET /discovery/v1/map/chunks/{chunk_id}` and verify against
+   `chunk_sha256s`.
+2. **Bucket-row segment queries and uniform spill fetch.** For each unscanned
+   non-empty span and each watched `tag`, compute `bucket` using `scope_seed`
+   and `n_buckets`. For every segment in that bucket, compute `row_index` using
+   that segment's `seed`, fetch/verify the `45,056`-byte public setup, send one
    `POST /discovery/v1/query/{session_id}`, verify strict `0x00` row padding
    (`1,120` trailing bytes), and collect all entries with `entry.tag == tag`.
-   Wallets send dummy bucket lookups when padding query counts across spans or
-   clients.
+   Whenever `spill_entries_count > 0`, wallets MUST uniformly fetch
+   `GET /discovery/v1/spill/{spill_sha256}` (bounded at `4,202,536 B`), verify
+   its exact byte length, SHA-256, canonical sort order, and height bounds
+   `[start_height, end_height]`, and scan it locally for watched tags. Wallets
+   send dummy bucket lookups when padding query counts across spans or clients.
 3. **Local compact 52-byte trial decryption (zero compact blocks).** For
    each matched `DiscoveryEntry`, decapsulate `kem_ciphertext` (`0..1568`) with
    $\underline{\mathsf{dk}}$, compute the classical note key `native_key` from
@@ -548,10 +665,18 @@ $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
    $$\mathsf{context\_hash} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybCtx"},\; \text{"ironwood-hybrid-mlkem1024-v1"})$$
    $$\underline{\mathsf{note\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybKDF"},\; \mathsf{native\_key} \mathbin{\|} \mathsf{ephemeral\_key} \mathbin{\|} \underline{\mathsf{ss}} \mathbin{\|} \mathsf{cmx} \mathbin{\|} \mathsf{leaf\_hash} \mathbin{\|} \mathsf{context\_hash})$$
    and trial-decrypt the embedded `52`-byte `enc_ciphertext_prefix` locally.
-4. **Private memo and outCiphertext retrieval (zero GetTransaction).** On
-   a compact `52`-byte match, hand `entry.action_pos` directly to `wallet-pir`
-   Enhance PIR (`/enhance/v1/query`, `653 B`) to privately retrieve the full
-   encrypted note, memo, and `outCiphertext`—never calling `GetTransaction`.
+4. **Mandatory full 580 B Poly1305 authentication (Enhance PIR or `GetTransaction`).**
+   The compact `52`-byte prefix is a fast filter only and is NOT authenticated.
+   Before accepting a matched note, updating wallet balances, or advancing
+   ratchet state, a wallet MUST retrieve the full `580`-byte `encCiphertext`
+   (together with memo and `outCiphertext`) and verify its Poly1305
+   authentication tag via *either*:
+   * `wallet-pir` Enhance PIR (`/enhance/v1/query`, `653 B`) keyed by
+     `entry.action_pos` (recommended private path, zero `GetTransaction`
+     leakage), or
+   * `GetTransaction` (when privacy against the lightwalletd/node operator is
+     not required), verifying the retrieved opaque payload matches
+     `ZTxIdIrnPaylList` in the transaction ID commitment.
    For mixed transparent+shielded transactions needing a display txid, use
    `wallet-pir` Transparent Txid Display PIR; on spend, resolve nullifier status
    and commitment witness via Nullifier PIR or on-demand witness fetch.
@@ -619,12 +744,17 @@ Each `4k8` ReInSPIRing table consumes `~160.17 MiB` of prepared server RAM.
 Because every Ironwood discovery entry embeds a full `1,568`-byte ML-KEM-1024
 ciphertext (`1,768 B` total slot), a span seals at `2,048` entries (`12.5%`
 raw slot fill across `16,384` slots, `~80.1 KiB` prepared RAM per entry) to
-keep 64-seed overflow negligible. At sustained high shielded volume (`557`
-spans/day at ZIP 218 saturation), Ironwood Discovery PIR without ratcheting
-therefore uses substantially more server RAM per action than compact
-repeat-channel entries. Future reductions—such as pairing a Receiver-style
-directory with compact companion tables, or ratcheting repeat bilateral
-payments to omit `kem_ct`—remain open optimizations outside this draft.
+keep 64-seed overflow negligible. Under the fixed `1,600`-byte ZIP 317 fee
+policy of [^opaque-payloads] (`5 LA/action`), each payment action costs `5,000`
+zatoshis under ZIP 2009 (`1,000 zat/LA`) or `25,000` zatoshis under currently
+active ZIP 317 (`5,000 zat/LA`). At sustained high shielded volume (`557`
+spans/day at ZIP 218 saturation, `57.02 ZEC/day` under ZIP 2009 or `285.12 ZEC/day`
+under active ZIP 317), Ironwood Discovery PIR without ratcheting uses
+substantially more server RAM per action than compact repeat-channel entries.
+Future reductions—such as pairing a Receiver-style directory with compact
+companion tables, or ratcheting repeat bilateral payments to omit `kem_ct`—and
+compacting older spans into a v2 archive tier remain open optimizations outside
+this draft.
 
 ## Why classical ECDH-only trial decryption is never used
 
@@ -639,13 +769,18 @@ zero `GetTransaction`.
 
 * **Untrusted inputs and streaming bounds.** Publishers MUST reject all-zero
   tags, skip `"ZKR1"`-prefixed actions without indexing them as discovery
-  entries, and fail closed if any bucket exceeds `8` segments. Clients MUST
-  bound HTTP reads (`4 MiB` map, `45,056 B` setup, `10,292 B` query reply),
-  verify strict `0x00` row padding (`1,120` trailing bytes), verify
-  `session_id` content hashes, and fail closed on any mismatch.
-* **No GetTransaction fallback on matches.** Clients using private mode MUST
-  fetch full notes and memos via Enhance PIR (`/enhance/v1/query`) by
-  `action_pos`, avoiding plain `GetTransaction` correlation.
+  entries, enforce `K = 4` per-tag primary admission with lossless bounded
+  spilling (`<= 4,202,536 B`), and preserve
+  `entries_count == pir_entries_count + spill_entries_count`. Clients MUST
+  bound HTTP reads (`4 MiB` map/chunks, `4,202,536 B` spill file, `45,056 B`
+  setup, `10,292 B` query reply), verify strict `0x00` row padding (`1,120`
+  trailing bytes), verify `session_id` and `spill_sha256` content hashes, and
+  fail closed on any mismatch.
+* **Mandatory full-ciphertext authentication.** Because `encCiphertext[0..52]`
+  carries no Poly1305 tag, wallets MUST authenticate the full `580`-byte note
+  via Enhance PIR (`/enhance/v1/query` by `action_pos`, recommended to avoid
+  `GetTransaction` correlation) or `GetTransaction` (checking
+  `ZTxIdIrnPaylList`) before accepting funds or updating wallet state.
 * **Secret redaction.** Wallet implementations MUST NOT log or serialize
   `sk_hybrid`, `kem_seed`, `dk`, or `ss` in debug output.
 
@@ -682,19 +817,57 @@ The reference implementation includes deterministic test coverage for:
 * `1,768`-byte `DiscoveryEntry` encoding/decoding, `4`-slot row packing with
   strict `1,120`-byte `0x00` padding, and `EnhancePirHandoff` field
   preservation.
-* Deterministic `4k8` bucket-row placement (`n_buckets <= 64`,
-  `MAX_SEEDS = 64`, `MAX_SEGMENTS = 8`, `DISCOVERY_SPAN_ENTRIES_TARGET = 2,048`),
-  duplicate-tag segment spilling, reorg rollback/genesis-replay parity, and live
-  native P8 HTTP round-trips inside `pir-query-server` verifying `404` on removed
-  routes.
+* Deterministic `4k8` bucket-row placement with per-tag cap `K = 4` and
+  lossless bounded Public Spill File (`n_buckets <= 64`, `MAX_SEEDS = 64`,
+  `MAX_SEGMENTS = 8`, `DISCOVERY_SPAN_ENTRIES_TARGET = 2,048`,
+  `DISCOVERY_SPILL_BYTES_MAX = 4,202,536 B`), duplicate-tag stress tests
+  (including 33, 340, and 2,377 entries), reorg rollback/genesis-replay parity,
+  and live native P8 HTTP round-trips inside `pir-query-server` verifying `404`
+  on removed routes and `200 OK` on chunk/spill routes.
+
+Frozen cross-implementation hex vectors (generated from `ironwood-shared` with
+`genesis_hash = 0x10^32`, `epoch_id = 0`, `public_sha256 = 0x30^32`, and 10
+entries sharing `tag = 0x55^32` at `height = 100`, `tx_index = 0..10`,
+`action_index = 0`, `action_pos = 1000 + 2 * tx_index`,
+`kem_ct = 0x56^1568`, `nullifier = 0x58^32`, `cmx = 0x59^32`,
+`ephemeral_key = 0x5a^32`, `enc_ciphertext_prefix = 0x5b^52`):
+
+| Field | Value |
+| --- | --- |
+| Placement summary | `n_buckets = 1`, `scope_seed = 0`, `seg0_seed = 0`, `pir = 4`, `spill = 6` |
+| `seg0.rows_sha256` | `e890de9fa08e8b70a1ff68e36a07ee5b314dc2356f1cf044e2398b815815b930` |
+| `spill_sha256` | `2ff514d9b875691bf1ee99cd4aec111b933bc99dd9d29fa4893d7354ad929256` |
+| `seg0.session_id` | `f5395e650107f981c489a053b0380014a0000ba85f0e8ed6f163808522e02203` |
 
 
 # Open Issues
 
+* **Bilateral follow-up channel (`tag_c`) design hazards.** The current
+  bilateral follow-up tag construction (`tag_c` chained from `ss`) remains an
+  open design problem prior to standardization across five areas:
+  1. *Dust-driven watched-tag inflation:* Any sender with a recipient's address
+     can send small dust payments using `tag_0` to force the wallet to expand
+     its watched `tag_c` set across counterparties.
+  2. *Query-count leakage and per-span query budgets:* Varying the number of
+     watched `tag_c` values leaks wallet activity unless wallets enforce a fixed
+     per-span query budget padded with dummy queries.
+  3. *Lookahead and fixed-point rescanning:* Out-of-order confirmations or
+     missing intermediate payments require bounded lookahead windows and
+     multi-pass fixed-point rescanning across spans.
+  4. *Decrypt-gated ratcheting:* Advancing `c` only after full `580`-byte
+     Poly1305 authentication (never on an unauthenticated `52`-byte prefix) is
+     required to prevent spoofed tags from desynchronizing channel state.
+  5. *Sender seed-restore loss of `ss`:* Because `ss` is ephemeral to the
+     sender's encapsulation unless recovered from sender outgoing storage, a
+     sender restoring from seed cannot recompute `tag_c` for historical
+     bilateral channels without persisting or re-deriving `ss`.
 * **Repeat-channel ratcheting and RAM efficiency.** Evaluate separating tag
   lookup from ciphertext fetch via a Receiver-style directory + companion table
   (or introducing a future compact repeat-channel bundle variant) to lower
   prepared server RAM at high daily volume.
+* **Multi-year v2 archive tier.** Define a compact cold-tier archive format for
+  compacting large numbers of `"final"` spans once map chunks grow beyond
+  convenient mobile sync budgets.
 * **Prefix-free 1,600-byte payment payloads vs. ZKR1 magic.** Coordinate
   with [^opaque-payloads] on reserving `"ZKR1"` with `0x00^28` trailer versus
   explicit namespace separation as future opaque payload schemes emerge.
