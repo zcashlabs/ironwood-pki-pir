@@ -37,7 +37,7 @@ build_zip_pdf() {
 build_zip_pdf \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-pki-pir.md" \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-pki-pir.pdf" \
-    "Draft ZIP: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood" \
+    "Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood" \
     "2026-12-23"
 
 build_zip_pdf \

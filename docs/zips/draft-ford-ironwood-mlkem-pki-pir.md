@@ -1,5 +1,5 @@
     ZIP: Unassigned
-    Title: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood
+    Title: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood
     Owners: Ryan Quinn Ford <ryan@zcashlabs.com>
     Status: Draft
     Category: Standards / Wallet / Ecosystem
@@ -41,10 +41,10 @@ Ironwood receiver
 
 Encapsulation key
 
-: A 1,184-byte ML-KEM-768 public encapsulation key $\underline{\mathsf{ek}}$
+: A 1,568-byte ML-KEM-1024 public encapsulation key $\underline{\mathsf{ek}}$
   conforming to FIPS 203 [^fips-203], including the § 7.2 input validation
-  check that every 12-bit coefficient of $\hat{t}$ is strictly less than
-  $q = 3329$.
+  check that every 12-bit coefficient of $\hat{t}$ (all 1,024 coefficients) is
+  strictly less than $q = 3329$.
 
 Key digest
 
@@ -78,46 +78,48 @@ Query host
 Companion onboarding specification
 
 : The companion draft ZIP specifying zero-balance payment requests
-  (`req-pqek`), sweepable payment links, and self-funded `ZKR1` key
+  (`req-pqek`), sweepable payment links, and self-funded `ZKR2` key
   registration [^pq-onboarding].
 
 Companion payment discovery specification
 
 : The companion draft ZIP specifying Payment Discovery PIR
-  (`ironwood-discovery-pir/v1`, `/discovery/v1`, prefix-free
-  `opaquePayloadLen = 1120` with `kem_ct || tag` for direct trial
-  decryption compatibility), `4k8` bucket-row segment tables, Enhance PIR
-  handoff, deterministic ML-KEM-768 seed derivation, and offline seed
-  restoration [^payment-discovery].
+  (`ironwood-discovery-pir/v1`, `/discovery/v1`, fixed `1,600`-byte payloads
+  with `kem_ct(1,568) || tag(32)` for direct trial-decryption compatibility),
+  `4k8` bucket-row segment tables, Enhance PIR handoff, deterministic
+  ML-KEM-1024 seed derivation, and offline seed restoration
+  [^payment-discovery].
 
 
 # Abstract
 
 Adding post-quantum note confidentiality to the *Ironwood pool* with
-ML-KEM-768 requires senders to obtain a 1,184-byte encapsulation key
-$\underline{\mathsf{ek}}$ for each recipient. Base ML-KEM-768 wallets can ship
-immediately with zero registry infrastructure by publishing
+ML-KEM-1024 requires senders to obtain a 1,568-byte encapsulation key
+$\underline{\mathsf{ek}}$ for each recipient. Base ML-KEM-1024 wallets can
+ship immediately with zero registry infrastructure by publishing
 $\underline{\mathsf{ek}}$ directly inside the recipient's address or payment
 request [^pq-onboarding]. However, embedding $\underline{\mathsf{ek}}$
 directly in every static QR code expands a 43-byte Ironwood receiver by roughly
-28 times. Storing keys in an off-chain directory solves address size only by
+37 times (`1,612`-byte raw hybrid receiver, `~2,620`-character ZIP 316 Unified
+Address). Storing keys in an off-chain directory solves address size only by
 introducing a trusted singleton writer or an external consensus protocol, and
 plain key lookups reveal whom a sender intends to pay.
 
 This ZIP specifies an optional Phase-2 wallet extension: a deterministic,
 chain-derived public key registry and single-server Private Information
-Retrieval (PIR) lookup protocol (`/registry/v1`) riding on Opaque Action
-Payloads for Ironwood [^opaque-payloads]:
+Retrieval (PIR) lookup protocol (`/registry/v1`) riding on the fixed
+`1,600`-byte Opaque Action Payloads for Ironwood [^opaque-payloads]:
 
-* **Chain-derived `ek`-only publication (`ZKR1`).** Registration actions carry
-  only `"ZKR1" || ek` (1,188 bytes) inside `vOpaquePayloads`. Ironwood
-  receivers $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ are never
-  published on-chain. Every independent publisher deterministically maps
-  canonical blocks to byte-identical PIR tables.
+* **Chain-derived ek-only publication (ZKR2).** Registration actions carry
+  `"ZKR2"(4) || ek(1,568) || 0x00^28` (`1,600` bytes) inside
+  `vOpaquePayloads`. Ironwood receivers
+  $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ are never published
+  on-chain. Every independent publisher deterministically maps canonical blocks
+  to byte-identical PIR tables.
 * **Direct-addressed $O(1)$ PIR retrieval.** A 79-byte short PQ receiver
   carries a 4-byte $\mathsf{rank\_index}$ alongside the 32-byte key digest
   $\underline{\mathsf{D}}$. Senders compute the exact `(table, row, slot)`
-  coordinates locally, execute a single native P8 PIR query (38,504 bytes on
+  coordinates locally, execute a single native P8 PIR query (`38,504` bytes on
   the wire), and authenticate the returned key against $\underline{\mathsf{D}}$.
   There is no sorted directory, boundary index, or multi-level lookup cliff.
   Direct full-key addresses and `req-pqek` URIs remain supported alongside
@@ -126,12 +128,11 @@ Payloads for Ironwood [^opaque-payloads]:
   block is at least 1,000 blocks below the publication anchor, matching the
   finality depth of current Zcash full nodes and permitting permanent client
   caching of public setup material for finalized tables.
-* **Companion Payment Discovery PIR (`/discovery/v1`).** Optional
-  recipient-side ciphertext discovery over prefix-free
-  `opaquePayloadLen = 1120` payloads (`kem_ct(1088) || tag(32)`),
-  `4k8` bucket-row segment tables, Enhance PIR handoff, deterministic
-  ML-KEM-768 derivation, and offline seed recovery are specified in the
-  companion Payment Discovery PIR ZIP [^payment-discovery].
+* **Companion Payment Discovery PIR (/discovery/v1).** Optional
+  recipient-side ciphertext discovery over fixed `1,600`-byte payloads
+  (`kem_ct(1,568) || tag(32)`), `4k8` bucket-row segment tables, Enhance PIR
+  handoff, deterministic ML-KEM-1024 derivation, and offline seed recovery are
+  specified in the companion Payment Discovery PIR ZIP [^payment-discovery].
 
 This ZIP does not change Zcash consensus rules, the Ironwood circuit, or note
 commitments. Receiving post-quantum private payments directly with full public
@@ -148,18 +149,19 @@ decrypt every ECDH-only note sent to any diversified address under that key.
 ZIP 2005 [^zip-2005] provides quantum recoverability of funds, but does not
 protect note confidentiality against such an adversary.
 
-Deriving note encryption keys from a hybrid of ECDH and ML-KEM-768 [^fips-203]
+Deriving note encryption keys from a hybrid of ECDH and ML-KEM-1024 [^fips-203]
 addresses harvest-now-decrypt-later confidentiality, and Opaque Action Payloads
-for Ironwood [^opaque-payloads] provides a per-action opaque payload
-(`vOpaquePayloads`, up to 2,048 bytes) for carrying KEM ciphertexts without
-fixing a scheme in consensus. Base ML-KEM-768 works with zero extra
-infrastructure by embedding $\underline{\mathsf{ek}}$ directly in full-key
-addresses and running direct trial decapsulation. As wallets scale to static
-printed QR codes and mobile light clients, however, standard (non-diversified)
-ML-KEM-768 introduces three optional UX and performance challenges:
+for Ironwood [^opaque-payloads] provides a fixed `1,600`-byte per-action opaque
+payload (`vOpaquePayloads`, with no per-bundle length prefix) for carrying KEM
+ciphertexts without fixing a scheme in consensus. Base ML-KEM-1024 works with
+zero extra infrastructure by embedding $\underline{\mathsf{ek}}$ directly in
+full-key addresses and running direct trial decapsulation. As wallets scale to
+static printed QR codes and mobile light clients, however, standard
+(non-diversified) ML-KEM-1024 introduces three optional UX and performance
+challenges:
 
 1. **Key distribution without inflating static addresses or introducing a
-   trusted directory.** A static QR code carrying a 1,184-byte ML-KEM-768
+   trusted directory.** A static QR code carrying a 1,568-byte ML-KEM-1024
    encapsulation key exceeds practical scan density for printed signage and
    constrained mobile cameras. An off-chain key-value directory forces either
    a single authoritative operator (which creates censorship and availability
@@ -168,10 +170,10 @@ ML-KEM-768 introduces three optional UX and performance challenges:
    of independent publishers derive identical PIR databases.
 2. **Private lookup without linear downloads or directory complexity.**
    Fetching keys in plaintext (`GET /key/{digest}`) reveals payment recipients
-   to the directory host. Downloading the full registry (~1.18 GB per million
+   to the directory host. Downloading the full registry (`~1.57 GB` per million
    keys) is prohibitive for mobile wallets. Placing a 4-byte canonical rank in
    the short receiver eliminates sorted PIR directories altogether: every
-   lookup takes exactly one 32 MiB table query regardless of total registry
+   lookup takes exactly one `32 MiB` table query regardless of total registry
    size, up to $2^{32}$ registered keys.
 3. **Private payment discovery under independent keys.** Standard ML-KEM does
    not support key diversification; a wallet with hundreds of unlinkable
@@ -189,14 +191,14 @@ ML-KEM-768 introduces three optional UX and performance challenges:
   one or more recipient addresses, and later computes discrete logarithms on
   Pallas.
 * A *passive chain observer* sees every on-chain transaction, including all
-  `ZKR1` registration payloads and payment opaque payloads.
+  `ZKR2` registration payloads and payment opaque payloads.
 * An *honest-but-curious query host* follows `/registry/v1` and `/discovery/v1`
   correctly while attempting to infer which encapsulation key or discovery tag
   a client requested.
 * An *active malicious query host* may serve stale maps, withhold newly
   registered keys, alter table rows or padding, or corrupt selected rows to
   observe whether a client retries.
-* A *spam adversary* submits large numbers of valid or invalid `ZKR1` entries
+* A *spam adversary* submits large numbers of valid or invalid `ZKR2` entries
   on-chain to bloat archival storage or force permanent PIR server memory
   growth.
 
@@ -206,10 +208,11 @@ ML-KEM-768 introduces three optional UX and performance challenges:
   encapsulation key for an authenticated short PQ receiver: the client checks
   the full 32-byte digest $\underline{\mathsf{D}}$ over the returned key.
 * **No on-chain classical receiver disclosure.** Publishing only
-  $\underline{\mathsf{ek}}$ keeps $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$
-  off-chain, so the public registry never exposes a Pallas discrete-logarithm
-  instance from which a future quantum adversary could recover an incoming
-  viewing key, nor a harvestable list of payable addresses to dust.
+  $\underline{\mathsf{ek}}$ keeps
+  $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ off-chain, so the
+  public registry never exposes a Pallas discrete-logarithm instance from which
+  a future quantum adversary could recover an incoming viewing key, nor a
+  harvestable list of payable addresses to dust.
 * **Per-table query privacy.** Under the cryptographic security of the native
   P8 `reinspiring` PIR scheme, an honest-but-curious query host does not learn
   which row, slot, digest, or key within `table_index` was retrieved.
@@ -220,7 +223,7 @@ ML-KEM-768 introduces three optional UX and performance challenges:
 ## What this protocol does not guarantee
 
 * **Table-bucket hiding.** A query host observes `table_index` (the
-  24,576-key registration-era bucket), client IP address, and query timing.
+  20,480-key registration-era bucket), client IP address, and query timing.
   An open table with few registrations offers a correspondingly small anonymity
   set until it fills.
 * **Completeness without chain verification.** A single malicious query host
@@ -248,7 +251,7 @@ registration with a classical address. However, reusing one
 $\underline{\mathsf{ek}}$ across multiple short PQ receivers links those
 receivers to anyone who encounters two of them (via identical
 $\underline{\mathsf{D}}$ and $\mathsf{rank\_index}$). Unlinkable addresses
-require independent ML-KEM-768 keypairs and separate registrations.
+require independent ML-KEM-1024 keypairs and separate registrations.
 
 ## First-contact discovery tags
 
@@ -266,13 +269,12 @@ that address to recognize first contacts to it.
 ## Registration transaction isolation
 
 As noted in Opaque Action Payloads for Ironwood [^opaque-payloads], opaque
-payload bytes are public and distinct `opaquePayloadLen` values or cleartext
-prefixes fingerprint transactions. A `ZKR1` registration action is
-intentionally public, whereas payment actions are private. Mixing a `ZKR1`
-registration action into a payment transaction would link the payment directly
-to the registered key. Wallets MUST NOT include a `ZKR1` registration action
-in a transaction that pays the registrant or spends notes linked to the
-registrant (see [^pq-onboarding]).
+payload bytes are public, and cleartext prefixes fingerprint transactions. A
+`ZKR2` registration action is intentionally public, whereas payment actions are
+private. Mixing a `ZKR2` registration action into a payment transaction would
+link the payment directly to the registered key. Wallets MUST NOT include a
+`ZKR2` registration action in a transaction that pays the registrant or spends
+notes linked to the registrant (see [^pq-onboarding]).
 
 ## Network metadata and reaction attacks
 
@@ -290,9 +292,10 @@ discovery spans on a fixed schedule independent of observed traffic.
 * Any independent publisher syncing canonical Zcash blocks from activation MUST
   produce byte-identical PIR tables, `rows_sha256` digests, `running_hash`
   values, and `session_id` identifiers for a given canonical anchor height.
-* On-chain key registrations MUST NOT publish $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$
-  and MUST NOT require a consensus change beyond Opaque Action Payloads for
-  Ironwood [^opaque-payloads].
+* On-chain key registrations MUST NOT publish
+  $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ and MUST NOT require
+  a consensus change beyond Opaque Action Payloads for Ironwood
+  [^opaque-payloads].
 * Resolving an uncached short PQ receiver MUST require exactly one PIR query
   independent of total registry size (up to $2^{32}$ keys).
 * A client MUST authenticate every retrieved encapsulation key against the
@@ -300,22 +303,22 @@ discovery spans on a fixed schedule independent of observed traffic.
   padding, or stale maps fail-closed.
 * Once a table has crossed the finality boundary, its contents and `session_id`
   MUST NOT change, permitting permanent client caching of its public setup.
-* Companion Payment Discovery PIR epochs MUST fit worst-case ZIP 218 block
-  throughput (330 Ironwood actions per block [^zip-0218]) within a single
-  32 MiB PIR table.
+* Companion Payment Discovery PIR spans MUST fit worst-case ZIP 218 block
+  throughput (330 Ironwood actions per block [^zip-0218]) within uniform
+  `32 MiB` `4k8` PIR segment tables.
 
 
 # Non-requirements
 
 * Defining a consensus rule that inspects `vOpaquePayloads` contents or enforces
   ML-KEM validity in full-node block validation.
-* Requiring PKI Registry PIR for base ML-KEM-768 payments (direct full-key
+* Requiring PKI Registry PIR for base ML-KEM-1024 payments (direct full-key
   hybrid addresses and `req-pqek` URIs work without this registry).
 * Specifying the full hybrid note-encryption AEAD, outgoing viewing key
   recovery format, or ZIP 316 Unified Address typecode assignment (listed in
   [Open Issues]).
 * Specifying zero-balance onboarding URIs (`req-pqek`), sweepable gift links,
-  or self-funded `ZKR1` registration workflows (specified in [^pq-onboarding]).
+  or self-funded `ZKR2` registration workflows (specified in [^pq-onboarding]).
 * Prescribing internal publisher data structures, programming languages, or
   memory-allocation strategies beyond deterministic externally observable
   behavior.
@@ -327,14 +330,14 @@ discovery spans on a fixed schedule independent of observed traffic.
 
 Let $\underline{\mathsf{genesis\_hash}}$ be the 32-byte genesis block hash of
 the active Zcash network in protocol byte order, and let
-$\underline{\mathsf{ek}}$ be a 1,184-byte ML-KEM-768 encapsulation key passing
+$\underline{\mathsf{ek}}$ be a 1,568-byte ML-KEM-1024 encapsulation key passing
 FIPS 203 § 7.2 input validation [^fips-203].
 
 The 32-byte key digest is:
 
 $$\underline{\mathsf{D}} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}})$$
 
-Wallets SHOULD derive distinct ML-KEM-768 keypairs per network so that raw
+Wallets SHOULD derive distinct ML-KEM-1024 keypairs per network so that raw
 $\underline{\mathsf{ek}}$ bytes are not correlated across Mainnet and Testnet.
 
 The 79-byte short PQ receiver payload is:
@@ -350,46 +353,51 @@ Short PQ receivers MUST be carried under a dedicated ZIP 316 Unified Address
 receiver typecode (TBD; see [Open Issues]) so legacy wallets fail closed rather
 than downgrading to ECDH-only encryption. When rendered as a static QR code,
 wallets MUST encode the exact UTF-8 textual address string (such as the
-uppercase Bech32m Unified Address matching clipboard export) rather than raw
-79-byte binary octets, ensuring stock mobile cameras and QR alphanumeric mode
-decode it reliably.
+uppercase Bech32m Unified Address matching clipboard export, `164` characters)
+rather than raw 79-byte binary octets, ensuring stock mobile cameras and QR
+alphanumeric mode decode it reliably.
 
 A wallet MUST NOT present a short PQ receiver containing `rank_index` until its
 registration transaction has reached sufficient confirmations on the canonical
 chain and the wallet has verified its key via a self-lookup against
 `/registry/v1` (see [^pq-onboarding]).
 
-## On-chain registration encoding (`ZKR1`)
+## On-chain registration encoding (`ZKR2`)
 
 Key registrations are carried in non-coinbase NU9 Ironwood opaque-payload
 bundles [^opaque-payloads] (`bundleType = 4`, regtest placeholder
-`bundleVariant = 2`, branch ID `0x3d9f4c21`) with `opaquePayloadLen = 1188`.
-Each opaque payload in a registration bundle encodes one key:
+`bundleVariant = 2`, branch ID `0x3d9f4c21`), where every action carries a
+fixed `1,600`-byte entry in `vOpaquePayloads` with no bundle-level length
+prefix. Each registration action encodes one key:
 
 | Bytes | Field | Value / Type | Description |
 |------:|-------|--------------|-------------|
-| 4 | `magic` | `0x5A 0x4B 0x52 0x31` | ASCII `"ZKR1"`. |
-| 1,184 | `ek` | `byte[1184]` | ML-KEM-768 encapsulation key. |
+| 4 | `magic` | `0x5A 0x4B 0x52 0x32` | ASCII `"ZKR2"`. |
+| 1,568 | `ek` | `byte[1568]` | ML-KEM-1024 encapsulation key. |
+| 28 | `padding` | `0x00^28` | Mandatory zero trailer. |
 
-Because an Ironwood opaque-payload bundle enforces one `opaquePayloadLen`
-across all of its actions [^opaque-payloads], a batch registration transaction
-carries $1 \le k \le 8$ `ZKR1` actions in a single dedicated bundle (with keys
-SHOULD be sorted in ascending lexicographical order of $\underline{\mathsf{D}}$
-to avoid leaking submission arrival order).
+The strict 28-byte trailing zero check separates `ZKR2` registrations from
+uniform `1,600`-byte payment discovery payloads (`kem_ct(1,568) || tag(32)`)
+with a $2^{-256}$ random collision probability (combined with the 4-byte
+`"ZKR2"` magic). A batch registration transaction carries $1 \le k \le 8$ `ZKR2`
+actions in a single dedicated bundle. Wallets SHOULD sort keys in ascending
+lexicographical order of $\underline{\mathsf{D}}$ to avoid leaking submission
+arrival order.
 
-Publishers scan every non-coinbase Ironwood opaque-payload bundle starting at
+Publishers scan every non-coinbase Ironwood Variant 2 bundle starting at
 `activation_height` in canonical `(height, tx_index, action_index)` order and
-apply the following deterministic rules to each opaque payload
+apply the following deterministic rules to each `1,600`-byte entry
 `vOpaquePayloads[i]`:
 
-1. If `vOpaquePayloads[i]` has fewer than 4 bytes or its first 4 bytes do not
-   equal `"ZKR1"`, ignore it silently.
-2. If its first 4 bytes equal `"ZKR1"` and its length is not `1188`, skip it
-   and continue processing the block.
-3. Validate `ek = vOpaquePayloads[i][4..1188]` under FIPS 203 § 7.2 [^fips-203]:
-   interpret bytes `0..1152` as 768 little-endian 12-bit unsigned integers and
-   require every coefficient $c < 3329$. Bytes `1152..1184` ($\rho$) are
-   unconstrained. If validation fails, skip the entry and continue.
+1. If `vOpaquePayloads[i]` does not begin with `"ZKR2"`, ignore it silently.
+2. If its first 4 bytes equal `"ZKR2"` and trailing bytes `1572..1600` are not
+   all `0x00`, skip it and continue processing the block (and do NOT index it as
+   a discovery payload).
+3. Validate `ek = vOpaquePayloads[i][4..1572]` under FIPS 203 § 7.2 [^fips-203]:
+   interpret bytes `0..1536` as 1,024 little-endian 12-bit unsigned integers
+   and require every coefficient $c < 3329$. Bytes `1536..1568` ($\rho$) are
+   unconstrained. If validation fails, skip the entry and continue (and do NOT
+   index it as a discovery payload).
 4. Compute $\underline{\mathsf{D}}$. If $\underline{\mathsf{D}}$ has already
    been assigned a canonical rank at an earlier canonical position on the
    current chain, ignore the duplicate; the earliest canonical occurrence
@@ -401,10 +409,10 @@ $$\underline{\mathsf{running\_hash}}_{n+1} = \mathsf{SHA\text{-}256}(\text{"zcas
 
 with $\underline{\mathsf{running\_hash}}_0 = \mathtt{0x00}^{32}$.
 
-Publishers MUST index every valid canonical `ZKR1` entry mined on-chain
-irrespective of mempool fee policy. Any future registration version (`ZKR2`,
-for example ML-KEM-1024 at `1572` bytes) MUST specify an explicit activation
-height so independent publishers cannot diverge.
+Publishers MUST index every valid canonical `ZKR2` entry mined on-chain
+irrespective of mempool fee policy. Any future registration version (`ZKR3`)
+MUST specify an explicit activation height so independent publishers cannot
+diverge.
 
 ## Publication cadence, finality, and reorganizations
 
@@ -438,13 +446,13 @@ block spacing [^zip-0218]), `PUBLISH_INTERVAL_BLOCKS = 4` (100 seconds), and
   restore `running_hash` to its value after block $h_{\text{common}}$, and
   replay the canonical replacement chain before resuming publication.
 * **Table lifecycle states.** Let `close_height` be the height of the block
-  that filled the 24,576th entry of a table (`entries_count == 24576`). At
+  that filled the 20,480th entry of a table (`entries_count == 20480`). At
   publication anchor $h_{\text{anchor}}$:
-  * `"open"`: `entries_count < 24576` (only the highest-indexed table MAY be
+  * `"open"`: `entries_count < 20480` (only the highest-indexed table MAY be
     open, and only when the registry is non-empty).
-  * `"closed"`: `entries_count == 24576` and
+  * `"closed"`: `entries_count == 20480` and
     $h_{\text{anchor}} - \mathsf{close\_height} < 1000$.
-  * `"final"`: `entries_count == 24576` and
+  * `"final"`: `entries_count == 20480` and
     $h_{\text{anchor}} - \mathsf{close\_height} \ge 1000$.
 
 Once a table reaches `"final"`, its table bytes, `rows_sha256`, and
@@ -457,39 +465,39 @@ The registry uses the native P8 `reinspiring` single-server PIR profile
 (`reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1`):
 
 * `TABLE_ROWS_COUNT = 4096` rows per table.
-* `ROW_BYTES = 8192` bytes per row (`TABLE_BYTES = 33,554,432` = 32 MiB raw).
+* `ROW_BYTES = 8192` bytes per row (`TABLE_BYTES = 33,554,432` = `32 MiB` raw).
 * `P8_PUBLIC_SETUP_BYTES = 45,056` bytes per table.
 * `P8_QUERY_REQUEST_BYTES = 28,212` bytes (52-byte header + 28,160-byte PIR
   query payload).
 * `P8_QUERY_REPLY_BYTES = 10,292` bytes (52-byte echoed header + 10,240-byte
   PIR reply payload).
 
-Each registry entry (`DataEntry`, 1,220 bytes) is encoded as:
+Each registry entry (`DataEntry`, 1,604 bytes) is encoded as:
 
 | Bytes | Field | Type | Description |
 |------:|-------|------|-------------|
 | 32 | `digest` | `byte[32]` | Key digest $\underline{\mathsf{D}}$. |
-| 1,184 | `ek` | `byte[1184]` | ML-KEM-768 encapsulation key. |
+| 1,568 | `ek` | `byte[1568]` | ML-KEM-1024 encapsulation key. |
 | 4 | `rank_index` | `u32` (LE) | Canonical rank of this entry. |
 
-Six entries occupy each 8,192-byte row (`DATA_ROW_ENTRIES_COUNT_MAX = 6`,
-`DATA_TABLE_ENTRIES_COUNT_MAX = 24,576`):
+Five entries occupy each 8,192-byte row (`DATA_ROW_ENTRIES_COUNT_MAX = 5`,
+`DATA_TABLE_ENTRIES_COUNT_MAX = 20,480`):
 
-* Bytes `0..7320`: six consecutive 1,220-byte slots (`slot_index` `0..5`).
-* Bytes `7320..8192`: 872 bytes of mandatory `0x00` padding.
+* Bytes `0..8020`: five consecutive 1,604-byte slots (`slot_index` `0..4`).
+* Bytes `8020..8192`: 172 bytes of mandatory `0x00` padding.
 
 Every `rank_index` maps deterministically to a unique physical coordinate:
 
 $$\begin{aligned}
-\mathsf{table\_index} &= \lfloor \mathsf{rank\_index} / 24576 \rfloor \\
-r_{\text{local}} &= \mathsf{rank\_index} \bmod 24576 \\
-\mathsf{row\_index} &= \lfloor r_{\text{local}} / 6 \rfloor \\
-\mathsf{slot\_index} &= r_{\text{local}} \bmod 6
+\mathsf{table\_index} &= \lfloor \mathsf{rank\_index} / 20480 \rfloor \\
+r_{\text{local}} &= \mathsf{rank\_index} \bmod 20480 \\
+\mathsf{row\_index} &= \lfloor r_{\text{local}} / 5 \rfloor \\
+\mathsf{slot\_index} &= r_{\text{local}} \bmod 5
 \end{aligned}$$
 
 Existing entries never move when new keys are appended. Every unoccupied slot
 (where the corresponding global rank is $\ge \mathsf{total\_entries\_count}$)
-and all 872 trailing bytes of every row MUST be `0x00`. Both the publisher
+and all 172 trailing bytes of every row MUST be `0x00`. Both the publisher
 (before computing `rows_sha256`) and the query host / client MUST verify this
 zero-padding invariant.
 
@@ -558,28 +566,27 @@ and an independently trusted chain view $(h_{\text{tip}}, \underline{\mathsf{anc
 5. Send one encrypted `POST /registry/v1/query` for `row_index`. On HTTP `409`
    across a publication boundary, refetch the map and retry at most once.
 6. Decrypt the 8,192-byte row, verify strict `0x00` padding on all unoccupied
-   slots and trailing bytes `7320..8192`, extract `slot_index`, and verify:
+   slots and trailing bytes `8020..8192`, extract `slot_index`, and verify:
    * `entry.rank_index == rank_index`,
    * `entry.digest == D`,
-   * `entry.ek` passes FIPS 203 § 7.2 validation,
+   * `entry.ek` passes FIPS 203 § 7.2 validation (all 1,024 coefficients `< 3329`),
    * $\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{entry.ek}) = \underline{\mathsf{D}}$.
 7. Cache $(\underline{\mathsf{D}} \mapsto \mathsf{entry.ek})$ locally.
 
 ## Companion Payment Discovery PIR (`/discovery/v1`)
 
-Optional recipient-side discovery of ML-KEM-768 ciphertexts over prefix-free
-`opaquePayloadLen = 1120` payloads (`kem_ct(1088) || tag(32)`),
-deterministic ML-KEM keypair derivation from seed, adaptive count-or-day spans
-(`3,072` indexed actions or `3,456` blocks), `4k8` bucket-row segment tables,
-trusted map freshness verification, canonical `common-hybrid-mlkem` KDF,
-Enhance PIR handoff, and offline/archival seed restoration are specified
-normatively in the companion Payment Discovery PIR ZIP [^payment-discovery].
+Optional recipient-side discovery of ML-KEM-1024 ciphertexts over fixed
+`1,600`-byte payloads (`kem_ct(1,568) || tag(32)`), deterministic ML-KEM-1024
+keypair derivation from seed, adaptive count-or-day spans (`2,048` indexed
+actions or `3,456` blocks), `4k8` bucket-row segment tables, trusted map
+freshness verification, canonical `ironwood-hybrid-mlkem1024-v1` KDF, Enhance
+PIR handoff, and offline/archival seed restoration are specified normatively in
+the companion Payment Discovery PIR ZIP [^payment-discovery].
 
 PKI Registry PIR hosts MAY co-locate `/discovery/v1` endpoints alongside
 `/registry/v1`, sharing the same native P8 `reinspiring` engine and static
-2-slot publication ring model while keeping `ZKR1` (`opaquePayloadLen = 1188`)
-and payment discovery (`opaquePayloadLen = 1120`) state machines strictly
-isolated.
+2-slot publication ring model while keeping `ZKR2` registrations and payment
+discovery entries strictly isolated.
 
 
 # Rationale
@@ -602,11 +609,17 @@ immediate zero-balance receipt [^pq-onboarding].
 
 ## Publishing `ek` alone instead of `(d, pk_d, ek)`
 
-Row packing does not favor publishing `(d, pk_d, ek)`: an ML-KEM-768 key alone
-is 1,184 bytes, so seven entries cannot fit in an 8,192-byte row regardless
-($7 \times 1184 = 8288 > 8192$). Both `ek`-only (1,220 bytes) and
-`(d, pk_d, ek)` (1,263 bytes) pack six entries per row. Publishing only `ek`
-therefore costs zero storage efficiency while keeping Pallas discrete-logarithm
+Row packing strongly favors publishing `ek` alone under ML-KEM-1024:
+
+* `ek`-only `DataEntry`: $32 + 1{,}568 + 4 = 1{,}604\text{ B}$. Five entries
+  occupy $5 \times 1{,}604 = 8{,}020 \le 8{,}192\text{ B}$ (**5 slots/row**,
+  `20,480` keys/table).
+* `(d, pk_d, ek)` `DataEntry`: $43 + 32 + 1{,}568 + 4 = 1{,}647\text{ B}$.
+  Five entries need $5 \times 1{,}647 = 8{,}235 > 8{,}192\text{ B}$, dropping
+  capacity to **4 slots/row** (`16,384` keys/table).
+
+Publishing `ek` alone therefore yields **25% higher table density** (20% less
+permanent PIR server RAM per key) while keeping Pallas discrete-logarithm
 instances off-chain and preventing public registry scrapers from learning
 payable receivers.
 
@@ -614,11 +627,12 @@ payable receivers.
 
 Under ZIP 218 [^zip-0218], a block contains at most 330 Ironwood actions at a
 25-second target block spacing (3,456 blocks and 1,140,480 actions per day).
-Sealing each Discovery span adaptively at `3,072` accepted entries or `3,456`
-blocks (whichever occurs first at a block boundary) keeps mean row load near
-`1` entry per row inside `4k8` bucket-row segment tables while preserving
-deterministic chain-derived span boundaries across independent publishers and
-reorgs.
+Sealing each Discovery span adaptively at `2,048` accepted entries or `3,456`
+blocks (whichever occurs first at a block boundary) keeps mean row load at
+`0.50` entries per row inside 4-slot `4k8` bucket-row segment tables
+(64-seed overflow probability $1.15 \times 10^{-19}$ for uniform tags) while
+preserving deterministic chain-derived span boundaries across independent
+publishers and reorgs.
 
 ## Unconditional tick publication and finality-aligned sealing
 
@@ -631,44 +645,46 @@ the need for `recovery_epoch` counters or `HTTP 410` invalidation flows.
 
 ## Permanent PIR memory amplification
 
-Each prepared 32 MiB native P8 `reinspiring` table occupies approximately
-160.17 MiB of resident server memory (`~6.67 KiB` per registered key, a 5.77x
-amplification over the 1,184-byte key). Under the draft ZIP 317 fee policy in
-[^opaque-payloads] (counting each started 500 bytes as one additional logical
-action, at ZIP 2009's 1,000-zatoshi marginal fee [^zip-2009]), a 1,188-byte
-`ZKR1` action counts as $1 + \lceil 1188 / 500 \rceil = 4$ logical actions
-(4,000 zatoshis):
+Each prepared `32 MiB` native P8 `reinspiring` table occupies approximately
+`160.17 MiB` of resident server memory (`~8.01 KiB` per registered key across
+`20,480` keys, a `5.23x` amplification over the 1,568-byte key). Under the
+fixed `1,600`-byte ZIP 317 fee policy in [^opaque-payloads] (flat `5` logical
+actions per Action: $1 + \lceil 1600 / 500 \rceil = 5$, at ZIP 2009's
+1,000-zatoshi marginal fee [^zip-2009]), a `ZKR2` registration action costs
+`5,000` zatoshis:
 
-* Registering 1,000,000 spam keys (`+6.41 GiB` of permanent PIR server RAM)
-  costs 40 ZEC under conventional fee policy, or 0 ZEC for a colluding miner
-  because ZIP 317 is not enforced by consensus.
+* Registering 1,000,000 spam keys (`+7.64 GiB` of permanent PIR server RAM)
+  costs `50 ZEC` under conventional fee policy (`5 ZEC` per 100,000 users), or
+  `0 ZEC` for a colluding miner because ZIP 317 is not enforced by consensus.
 * Saturating ZIP 218's 330 Ironwood actions per block at 25-second spacing
-  would add up to 1,140,480 keys per day (~7.26 GiB/day, ~2.59 TiB/year of
-  permanent PKI PIR RAM) at 45.62 ZEC/day.
+  would add up to 1,140,480 keys per day (`~8.71 GiB/day`, `~3.10 TiB/year` of
+  permanent PKI PIR RAM) at `57.02 ZEC/day`.
 
-By contrast, Payment Discovery PIR epochs are ephemeral and can be expired once
-old epochs fall outside the wallet sync window. Relying on ZIP 317 directly
+By contrast, Payment Discovery PIR spans are ephemeral and can be expired once
+old spans fall outside the wallet sync window. Relying on ZIP 317 directly
 requires no additional consensus rule beyond Opaque Action Payloads for
-Ironwood, prices self-funded `ZKR1` registration at 4,000 zatoshis per key
-(4 ZEC per 100,000 users), and imposes a 40 ZEC conventional fee per million
-spam keys plus one shielded proof per action. Whether miner-bypassed stuffing warrants any future
-consensus-level bound remains an open operational question (see [Open Issues]).
+Ironwood, prices solo self-funded `ZKR2` registration at `5,000` zatoshis
+(`40,000` zatoshis for an 8-action batch), and imposes a `50 ZEC` conventional
+fee per million spam keys plus one shielded proof per action. Whether
+miner-bypassed stuffing warrants any future consensus-level bound remains an
+open operational question (see [Open Issues]).
 
 
 # Security Considerations
 
 * **Untrusted chain and HTTP inputs.** Publishers MUST treat all on-chain
-  `vOpaquePayloads` bytes as untrusted: malformed lengths, invalid FIPS 203
-  coefficients, and duplicates MUST be handled deterministically without
-  aborting ingestion. Clients MUST cap HTTP response body sizes while streaming
-  (4 MiB for maps, 45,056 bytes for setups, 10,292 bytes for query replies)
-  before allocation or JSON parsing, and MUST treat any non-200 HTTP status or
-  malformed map semantics as a recoverable error rather than panicking.
+  `vOpaquePayloads` bytes as untrusted: malformed `"ZKR2"` trailing bytes,
+  invalid FIPS 203 coefficients, and duplicates MUST be handled
+  deterministically without aborting ingestion. Clients MUST cap HTTP response
+  body sizes while streaming (`4 MiB` for maps, `45,056` bytes for setups,
+  `10,292` bytes for query replies) before allocation or JSON parsing, and MUST
+  treat any non-200 HTTP status or malformed map semantics as a recoverable error
+  rather than panicking.
 * **Keyed deduplication against offline key grinding.** Because an adversary
-  can grind arbitrary valid ML-KEM-768 keys offline to trigger hash-table
+  can grind arbitrary valid ML-KEM-1024 keys offline to trigger hash-table
   collisions, publishers SHOULD use a startup-keyed hash function with bounded
   lookup work for in-memory deduplication.
-* **Archival availability under `vOpaquePayloads` pruning.** Because
+* **Archival availability under vOpaquePayloads pruning.** Because
   [^opaque-payloads] permits full nodes to prune opaque payloads after
   validation, a new PKI registry publisher syncing from activation MUST sync
   from an unpruned archival node or verify downloaded `"final"` table snapshots
@@ -684,7 +700,7 @@ consensus-level bound remains an open operational question (see [Open Issues]).
 
 This optional Phase-2 extension requires activation of Opaque Action Payloads
 for Ironwood [^opaque-payloads] (which builds on ZIP 248 v7 transactions
-[^zip-0248]). Base ML-KEM-768 wallets using full public keys in addresses can
+[^zip-0248]). Base ML-KEM-1024 wallets using full public keys in addresses can
 deploy ahead of PKI Registry PIR without waiting for `/registry/v1` hosts. No
 additional consensus upgrade is required to deploy `/registry/v1` and
 `/discovery/v1` on regtest or Testnet once NU9 opaque-payload bundles are
@@ -698,9 +714,10 @@ receiver typecode is assigned.
 
 The PKI Registry (`/registry/v1`), Payment Discovery PIR (`/discovery/v1`,
 `ironwood-discovery-pir/v1`), NU9 `BLAKE2b-256` opaque payload commitments
-(`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, `0..=2,048 B`), native P8
-`reinspiring` HTTP hosts/clients, and `ironwood-shared/store` publication
-store are implemented as Draft PRs in `valargroup/wallet-pir`:
+(`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, fixed `1,600` bytes without length
+prefix), native P8 `reinspiring` HTTP hosts/clients, and
+`ironwood-shared/store` publication store are implemented as Draft PRs in
+`valargroup/wallet-pir`:
 
 * <https://github.com/valargroup/wallet-pir/pull/497> (`zakura-server-chain` NU9 decoding)
 * <https://github.com/valargroup/wallet-pir/pull/498> (`ironwood-shared` protocol and `store`)
@@ -712,13 +729,15 @@ store are implemented as Draft PRs in `valargroup/wallet-pir`:
 
 The reference implementation includes deterministic test coverage for:
 
-* All three frozen opaque-payload digest vectors (`opaquePayloadLen` = 1, 3,
-  1,088) from [^opaque-payloads], plus single-payload authentication via
-  sibling individual payload hashes.
-* FIPS 203 § 7.2 modulus boundary checks ($c = 3328$ accepted, $c = 3329$
-  rejected) and `ZKR1` / prefix-free payment discovery action codecs.
-* Direct-addressed slot bijection across row (`5 -> 6`) and table
-  (`24,575 -> 24,576`) boundaries, strict `0x00` negative-space padding,
+* Fixed `1,600`-byte opaque-payload digest vectors (`ZTxIdIrnPaylLeaf` /
+  `ZTxIdIrnPaylList` without length prefix) aligned with `common#1005` and
+  [^opaque-payloads], plus single-payload authentication via sibling individual
+  payload hashes.
+* FIPS 203 § 7.2 modulus boundary checks across all 1,024 coefficients
+  ($c = 3328$ accepted, $c = 3329$ rejected) and `ZKR2` (`0x00^28` trailer) /
+  prefix-free payment discovery action codecs.
+* Direct-addressed slot bijection across row (`4 -> 5`) and table
+  (`20,479 -> 20,480`) boundaries, strict `0x00` negative-space padding,
   depth-1,000 reorg truncation/replay, and live native P8 HTTP round-trips.
 
 Frozen cross-implementation hex vectors for `KeyDigest`, `ShortReceiver`,
@@ -728,20 +747,20 @@ Proposed status.
 
 # Open Issues
 
-* **Miner-bypassed PKI DRAM stuffing.** The 500-byte fee policy in
-  [^opaque-payloads] prices `ZKR1` registrations at 4,000 zatoshis per key
-  (40 ZEC per million spam keys) under conventional mempool policy, with zero
+* **Miner-bypassed PKI DRAM stuffing.** The flat `5` logical-action fee policy
+  in [^opaque-payloads] prices `ZKR2` registrations at `5,000` zatoshis per key
+  (`50 ZEC` per million spam keys) under conventional mempool policy, with zero
   extra consensus changes. Evaluate whether a colluding miner bypassing
   conventional fees poses a practical operational risk at deployment scale.
-* **Archival availability of pruned `vOpaquePayloads` entries.** Decide whether
-  `ZKR1` registrations remain in prunable `vOpaquePayloads` (relying on
+* **Archival availability of pruned vOpaquePayloads entries.** Decide whether
+  `ZKR2` registrations remain in prunable `vOpaquePayloads` (relying on
   archival nodes and verified `"final"` table snapshots) or require a
   non-prunable on-chain facility.
 * **ZIP 316 Unified Address receiver typecode.** Assign a formal ZIP 316
   [^zip-0316] receiver typecode for the 79-byte short PQ receiver and define
   its interaction with legacy Ironwood receivers in the same Unified Address.
-* **PIR profile agility.** Specify how a future PIR profile or ML-KEM-1024
-  (`ZKR2`) version activates at an explicit block height without invalidating
+* **PIR profile agility.** Specify how a future PIR profile or registration
+  version (`ZKR3`) activates at an explicit block height without invalidating
   existing `"final"` v1 tables.
 
 
@@ -769,7 +788,7 @@ Proposed status.
 
 [^zip-2009]: [ZIP 2009: Reduce Marginal Fee to 1000 Zatoshis and Raise the Weight Ratio Cap to 10](zip-2009.md)
 
-[^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/valargroup/zips/blob/roman/mac/claude/ironwood-delivery-zip/zips/draft-valargroup-ironwood-delivery-field.md)
+[^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
 
 [^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration](draft-ford-pq-onboarding.md)
 
