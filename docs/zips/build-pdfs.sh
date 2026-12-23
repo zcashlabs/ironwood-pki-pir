@@ -38,18 +38,18 @@ build_zip_pdf \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-pki-pir.md" \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-pki-pir.pdf" \
     "Draft ZIP: On-Chain ML-KEM-768 Key Registry and PIR Lookup for Ironwood" \
-    "2026-12-15"
+    "2026-12-23"
 
 build_zip_pdf \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-payment-discovery-pir.md" \
     "$SCRIPT_DIR/draft-ford-ironwood-mlkem-payment-discovery-pir.pdf" \
-    "Draft ZIP: Private Payment Discovery PIR, Lossless Overflow, and Seed Recovery for Ironwood" \
-    "2026-12-16"
+    "Draft ZIP: Private Payment Discovery PIR, Bucket-Row Segments, and Seed Recovery for Ironwood" \
+    "2026-12-23"
 
 build_zip_pdf \
-    "$SCRIPT_DIR/draft-ford-pq-onboarding-and-benefactor-relays.md" \
-    "$SCRIPT_DIR/draft-ford-pq-onboarding-and-benefactor-relays.pdf" \
-    "Draft ZIP: Zero-Balance Post-Quantum Onboarding and Non-Custodial Registration Relays" \
-    "2026-12-15"
+    "$SCRIPT_DIR/draft-ford-pq-onboarding.md" \
+    "$SCRIPT_DIR/draft-ford-pq-onboarding.pdf" \
+    "Draft ZIP: Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration" \
+    "2026-12-23"
 
 echo "Built all 3 ZIP PDFs in $SCRIPT_DIR"
