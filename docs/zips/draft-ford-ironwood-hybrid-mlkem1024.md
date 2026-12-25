@@ -21,26 +21,20 @@ This ZIP uses the terminology of the Zcash Protocol Specification
 Definitions:
 
 ML-KEM-1024
-
 : FIPS 203 [^fips-203] KEM at parameter set 1024 (1,568-byte encapsulation key
   `ek`, 1,568-byte ciphertext, 32-byte shared secret), with
   `ML-KEM.KeyGen_internal(d, z)`, `ML-KEM.Encaps(ek)`, and
   `ML-KEM.Decaps(dk, c)`.
 
 Refused note
-
 : An ECDH-only note found under the hybrid full viewing key outside the coinbase
   exemption of [Receiving]. It is not spendable balance.
 
 Throwaway payload
-
 : A 1,600-byte payload holding a genuine ML-KEM-1024 ciphertext encapsulated to
   a fresh, discarded key pair, plus 32 uniform auxiliary bytes.
 
-Notation: `||` is concatenation, `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)`
-use 16-byte personalization `p` (unpersonalized `BLAKE2b-256(x)` omits `p`),
-`[a]xN` is `N` bytes of `a`, and `KA^Orchard`, `KDF^Orchard`, and
-`PRF^ockOrchard` are from [^protocol-ibsd].
+Notation: `||` is concatenation, `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)` use 16-byte personalization `p` (unpersonalized `BLAKE2b-256(x)` omits `p`), `[a]xN` is `N` bytes of `a`, and `KA^Orchard`, `KDF^Orchard`, and `PRF^ockOrchard` are from [^protocol-ibsd].
 
 
 # Abstract
@@ -144,11 +138,7 @@ Remaining privacy boundaries:
 | `ovk_hybrid` | Change only* | No | Yes* | No |
 | Ordinary keys | No | No | No | No (hybrid) |
 
-`*` Only if encrypted with `ovk_hybrid`, given the action and (for hybrid
-outputs) its payload or leaf digest. Deriving `d || z` and `ovk_hybrid` from
-`sk_hybrid` separates post-quantum capabilities from exported full viewing
-keys. Because `ovk_hybrid` covers payments and change, standalone export needs
-a separate internal key (see [Open Issues]).
+`*` Only if encrypted with `ovk_hybrid`, given the action and (for hybrid outputs) its payload or leaf digest. Deriving `d`, `z`, and `ovk_hybrid` from `sk_hybrid` separates post-quantum capabilities from exported full viewing keys. Because `ovk_hybrid` covers payments and change, standalone export needs a separate internal key (see [Open Issues]).
 
 
 # Requirements
@@ -186,10 +176,7 @@ Scanning covers Ironwood only. Under ZIP 2006 [^zip-2006], third parties
 cannot create new Orchard outputs to an account's addresses, and Sapling uses
 separate keys (deposits proposed disabled in NU9).
 
-Each payload is `kem_ct || aux` (1,568-byte ciphertext plus 32 trailing `aux`
-bytes, random by default). A companion protocol MAY occupy `aux` with a
-uniform 32-byte field if it uses matching uniform filler on non-hybrid actions
-and hashes all 1,600 bytes into `ZTxIdIrnPaylLeaf` (see [Note encryption]).
+Each payload is `kem_ct || aux` (1,568-byte ciphertext plus 32 trailing `aux` bytes, random by default). A companion protocol MAY occupy `aux` with a uniform 32-byte field if it uses matching uniform filler on non-hybrid actions and hashes all 1,600 bytes into `ZTxIdIrnPaylLeaf` (see [Note encryption]).
 
 ## Constants
 
@@ -206,7 +193,7 @@ and hashes all 1,600 bytes into `ZTxIdIrnPaylLeaf` (see [Note encryption]).
 
 | Personalization (16 B) | Out | Use |
 | --- | ---: | --- |
-| `"ZakuraIwHybKemSd"` | 64 B | KEM seed `d \|\| z` |
+| `"ZakuraIwHybKemSd"` | 64 B | KEM seed `d` and `z` |
 | `"ZakuraIwHybOvk__"` | 32 B | `ovk_hybrid` |
 | `"ZTxIdIrnPaylLeaf"` | 32 B | Entry hash [^opaque-payloads] |
 | `"ZcashIwDlvHybCtx"` | 32 B | Context hash |
@@ -255,11 +242,7 @@ One `ovk_hybrid` covers all payment and change outputs built under this ZIP.
 
 ### Hybrid viewing key
 
-Raw encoding: `ak || nk || rivk || d || z || ovk_hybrid` (192 bytes exact.
-`ak || nk || rivk` MUST parse as a canonical Orchard FVK with valid external
-and internal IVKs [^protocol-orchard-keys]). Parts are unbound on import (see
-[Security Considerations]). Wallets SHOULD clear secret keys and intermediates
-from memory when no longer needed.
+Raw encoding: `ak || nk || rivk || d || z || ovk_hybrid` (192 bytes exact. `ak || nk || rivk` MUST parse as a canonical Orchard FVK with valid external and internal IVKs [^protocol-orchard-keys]). Parts are unbound on import (see [Security Considerations]). Wallets SHOULD clear secret keys and intermediates from memory when no longer needed.
 
 ## Receivers
 
@@ -287,28 +270,21 @@ For an action whose opaque payload is `payload` (1,600 bytes), with
 `ephemeralKey`, note commitment `cmx`, net value commitment `cv_net`, and, for
 a hybrid note, ML-KEM-1024 shared secret `ss`:
 
-$$
-\begin{aligned}
+$$\begin{aligned}
 \mathsf{native\_key}   &= \mathsf{KDF}^{\mathsf{Orchard}}(\mathsf{sharedSecret}, \mathsf{ephemeralKey}) \\
 \mathsf{ock}           &= \mathsf{PRF}^{\mathsf{ockOrchard}}(\mathsf{ovk\_hybrid}, \mathsf{cv\_net}, \mathsf{cmx}, \mathsf{ephemeralKey}) \\
 \mathsf{entry\_hash}   &= \mathsf{BLAKE2b\text{-}256}(\text{"ZTxIdIrnPaylLeaf"}, \mathsf{payload}) \\
 \mathsf{context\_hash} &= \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybCtx"}, \mathsf{HybridContext}) \\
 \mathsf{K}             &= \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybKDF"}, \mathsf{native\_key} \mathbin{\|} \mathsf{ephemeralKey} \mathbin{\|} \mathsf{ss} \mathbin{\|} \mathsf{cmx} \mathbin{\|} \mathsf{entry\_hash} \mathbin{\|} \mathsf{context\_hash}) \\
 \mathsf{ock}'          &= \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybOck"}, \mathsf{ock} \mathbin{\|} \mathsf{entry\_hash} \mathbin{\|} \mathsf{context\_hash})
-\end{aligned}
-$$
+\end{aligned}$$
 
 Here `sharedSecret` is `KA^Orchard.Agree(esk, pk_d)` for the sender and
 `KA^Orchard.Agree(ivk, epk)` for the recipient [^protocol-ibsd]. `ephemeralKey`
 and `cmx` are their 32-byte wire encodings as they appear in the action, `ss`
 is 32 bytes, and `payload` is all 1,600 bytes including `aux`.
 
-For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under
-`K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_hybrid`,
-`outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD
-and nonce. Otherwise it is 80 random bytes. Every other output uses ordinary
-Ironwood note encryption, with `ovk_hybrid` for payments and random
-`outCiphertext` for non-payments.
+For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under `K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_hybrid`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD and nonce. Otherwise it is 80 random bytes. Every other output uses ordinary Ironwood note encryption, with `ovk_hybrid` for payments and random `outCiphertext` for non-payments.
 
 ## Sending
 
@@ -351,13 +327,13 @@ optional `payload`, and coinbase status:
 
 1. If Variant 2 with 1,600-byte `payload`, compute `ss = ML-KEM.Decaps(dk, payload[0..1568])`.
 2. For external then internal scope (`ivk`):
-   1. If `ss` exists, try hybrid decryption under `K` ([Note encryption]: full
-      ChaCha20-Poly1305 with zero 12-byte nonce, or compact 52-byte ChaCha20 at
-      block 1, offset 64), verifying `ivk`, `cmx`, and `ephemeralKey`. On
-      match, return a credited hybrid note (full) or unauthenticated hybrid
-      candidate (compact) and stop.
-   2. If hybrid decryption missed and no ordinary match exists yet, run ordinary
-      trial decryption with `ivk` and retain any match.
+    1. If `ss` exists, try hybrid decryption under `K` ([Note encryption]: full
+       ChaCha20-Poly1305 with zero 12-byte nonce, or compact 52-byte ChaCha20 at
+       block 1, offset 64), verifying `ivk`, `cmx`, and `ephemeralKey`. On
+       match, return a credited hybrid note (full) or unauthenticated hybrid
+       candidate (compact) and stop.
+    2. If hybrid decryption missed and no ordinary match exists yet, run ordinary
+       trial decryption with `ivk` and retain any match.
 3. If ordinary matched, return an unauthenticated candidate (compact). On full
    actions, credit if confirmed coinbase (Variant 0 or ordinary Variant 2),
    else mark refused.
@@ -415,12 +391,7 @@ ordinary from hybrid addresses on exposure. The trade-off is two Ironwood
 balances per account, registered-derivation support on separate signers, and no
 discovery by legacy wallets (see [Non-requirements]).
 
-Deriving `d || z` and `ovk_hybrid` from `sk_hybrid` keeps both post-quantum
-secrets computationally separated from exported classical full viewing keys.
-One `ovk_hybrid` suffices because it is private and bundles belong to one
-sending account. With `use_qsk = false`, `sk_hybrid` is compatible with the
-provisional `SoK^sk` witness in ZIP 2005 [^zip-2005] (relying on post-quantum
-zero knowledge and a trusted prover if invoked).
+Deriving `d || z` and `ovk_hybrid` from `sk_hybrid` keeps both post-quantum secrets computationally separated from exported classical full viewing keys. One `ovk_hybrid` suffices because it is private and bundles belong to one sending account. With `use_qsk = false`, `sk_hybrid` is compatible with the provisional `SoK^sk` witness in ZIP 2005 [^zip-2005] (relying on post-quantum zero knowledge and a trusted prover if invoked).
 
 | Choice | Scan cost | Export | Linkability | Restore |
 | --- | --- | --- | --- | --- |
@@ -430,12 +401,7 @@ zero knowledge and a trusted prover if invoked).
 
 ## Outgoing recovery in `outCiphertext`
 
-Because `K` depends on `ss`, storing `pk_d || esk` breaks sender recovery.
-Encrypting `ss` or `K` inside `vOpaquePayloads` would lengthen every action,
-including throwaway filler. Storing `pk_d || K` under `ock'` preserves an
-80-byte `outCiphertext` and `ovk_hybrid`-only recovery (even from a retained
-32-byte `ZTxIdIrnPaylLeaf` digest), at the cost of no longer proving recipient
-delivery (see [Sender recovery]).
+Because `K` depends on `ss`, storing `pk_d || esk` breaks sender recovery. Encrypting `ss` or `K` inside `vOpaquePayloads` would lengthen every action, including throwaway filler. Storing `pk_d || K` under `ock'` preserves an 80-byte `outCiphertext` and `ovk_hybrid`-only recovery (even from a retained 32-byte `ZTxIdIrnPaylLeaf` digest), at the cost of no longer proving recipient delivery (see [Sender recovery]).
 
 ## Payload layout, context, and action binding
 
@@ -451,16 +417,7 @@ during recovery while domain-separating future schemes.
 
 ## Genuine throwaway ciphertexts
 
-Uniform random bytes fail on a single payload. Under FIPS 203 [^fips-203], an
-ML-KEM-1024 ciphertext encodes `ByteEncode_11(Compress_11(u)) ||
-ByteEncode_5(Compress_5(v))` (`1,408 + 160 = 1,568` bytes). Because `2,048`
-does not divide `q = 3,329`, of the `2,048` possible 11-bit values of `u`,
-`1,281` have two preimages modulo `3,329` and `767` have one. Under MLWE
-uniformity of `u`, real ciphertexts hit the two-preimage set with probability
-`2,562 / 3,329` (about 77.0%), compared with `1,281 / 2,048` (about 62.5%) for
-uniform random bytes. A count test separates them with accuracy above
-`99.9999%` (error rate about $2 \times 10^{-7}$). Fresh throwaway ciphertexts
-are indistinguishable under key anonymity.
+Uniform random bytes fail on a single payload. Under FIPS 203 [^fips-203], an ML-KEM-1024 ciphertext encodes `ByteEncode_11(Compress_11(u)) || ByteEncode_5(Compress_5(v))` (`1,408 + 160 = 1,568` bytes). Because `2,048` does not divide `q = 3,329`, of the `2,048` possible 11-bit values of `u`, `1,281` have two preimages modulo `3,329` and `767` have one. Under MLWE uniformity of `u`, real ciphertexts hit the two-preimage set with probability `2,562 / 3,329` (about 77.0%), compared with `1,281 / 2,048` (about 62.5%) for uniform random bytes. A count test separates them with accuracy above `99.9999%` (error rate about $2 \times 10^{-7}$). Fresh throwaway ciphertexts are indistinguishable under key anonymity.
 
 ## Refusal of ECDH-only payments and coinbase handling
 
@@ -477,14 +434,7 @@ coinbase outputs.
 
 ## Key anonymity
 
-Composite unlinkability of payloads and ciphertexts requires both IND-CCA
-security and ML-KEM-1024 key anonymity. Maram and Xagawa [^mx-2023] proved
-anonymity for round-3 Kyber (resolving barriers identified in [^gmp-2022]),
-and this ZIP assumes without proof that it carries over to FIPS 203
-ML-KEM-1024. Relative to Kyber, FIPS 203 removed the `m` pre-hash and the
-final ciphertext hash in key derivation, and changed implicit rejection to
-`J(z || c)`. Both properties and `ss` secrecy also require fresh CSPRNG
-randomness (see [Sending]).
+Composite unlinkability of payloads and ciphertexts requires both IND-CCA security and ML-KEM-1024 key anonymity. Maram and Xagawa [^mx-2023] proved anonymity for round-3 Kyber (resolving barriers identified in [^gmp-2022]), and this ZIP assumes without proof that it carries over to FIPS 203 ML-KEM-1024. Relative to Kyber, FIPS 203 removed the `m` pre-hash and the final ciphertext hash in key derivation, and changed implicit rejection to `J(z || c)`. Both properties and `ss` secrecy also require fresh CSPRNG randomness (see [Sending]).
 
 ## Outgoing cipher key and the fixed nonce
 
@@ -547,11 +497,11 @@ For seed `[0x01]x32`, coin type 1, account 0 (`use_qsk = false`):
 ## KEM seed and outgoing viewing key vectors
 
 * `sk_hybrid = [0x01]x32`:
-  * `d || z = cf83da5a0f7d74cb695b1049196dd7713cb9ad21cb39b0771527301033fadb9551f7865e294e0c757ab90130a1bd4a2cae530f5f1eddd40c1b907a3c00357c50`
-  * `ovk_hybrid = 15d9e029836bb52ccc8e801a1a4195f0385806d8cbf38b92e5a9867428a419bf`
+    * `d || z = cf83da5a0f7d74cb695b1049196dd7713cb9ad21cb39b0771527301033fadb9551f7865e294e0c757ab90130a1bd4a2cae530f5f1eddd40c1b907a3c00357c50`
+    * `ovk_hybrid = 15d9e029836bb52ccc8e801a1a4195f0385806d8cbf38b92e5a9867428a419bf`
 * seed `[0x01]x32`, coin type 1, account 0:
-  * `d || z = 485317f931dd2394960f666a715a602d806c75563d97d0f1ef20451afa8a86789194500530ebfd20dc29be9b0b391dcbbe6f7dfc09b73ddc870686afa9dec1e0`
-  * `ovk_hybrid = 539fd940cbc089275032dd7fa4b7712138a0af3f77359e079976b38b11a4aee6`
+    * `d || z = 485317f931dd2394960f666a715a602d806c75563d97d0f1ef20451afa8a86789194500530ebfd20dc29be9b0b391dcbbe6f7dfc09b73ddc870686afa9dec1e0`
+    * `ovk_hybrid = 539fd940cbc089275032dd7fa4b7712138a0af3f77359e079976b38b11a4aee6`
 
 ## Context hash vector
 
