@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ironwood Hybrid ML-KEM-768 (ztreamerd Compact 1,268 B) vs. Discovery PIR</title>
+<style>
+  :root {
+    --bg: #0f1114;
+    --surface: #171a1f;
+    --surface-2: #1f242b;
+    --border: #2a313b;
+    --text: #eef1f5;
+    --muted: #98a2b3;
+    --mode0: #f59e0b;
+    --mode1: #4ea8de;
+    --mode2: #a78bfa;
+    --pir: #34d399;
+    --badge-measured: #163329;
+    --badge-measured-fg: #6ee7b7;
+    --badge-modeled: #1c2c40;
+    --badge-modeled-fg: #7dd3fc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 32px 20px 64px; }
+  header { border-bottom: 1px solid var(--border); padding-bottom: 20px; margin-bottom: 28px; }
+  h1 { font-size: clamp(1.45rem, 3vw, 2.15rem); margin: 0 0 8px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 0.92rem; margin: 0; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 24px 0 32px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+  .kpi-val { font-size: 1.65rem; font-weight: 700; letter-spacing: -0.02em; margin: 6px 0 4px; }
+  .kpi-label { color: var(--muted); font-size: 0.84rem; }
+  .tag { display: inline-block; font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 999px; vertical-align: middle; }
+  .tag.measured { background: var(--badge-measured); color: var(--badge-measured-fg); }
+  .tag.modeled { background: var(--badge-modeled); color: var(--badge-modeled-fg); }
+  h2 { font-size: 1.2rem; margin: 34px 0 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+  svg { width: 100%; height: auto; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .table-scroll { overflow-x: auto; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.82rem; color: var(--muted); margin-bottom: 10px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .arch { display: grid; gap: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84rem; }
+  .layer { background: var(--surface-2); border: 1px solid var(--border); border-left: 4px solid var(--mode1); border-radius: 8px; padding: 12px 14px; }
+  .layer.pir { border-left-color: var(--pir); }
+  .layer.base { border-left-color: var(--mode0); }
+  .note { font-size: 0.83rem; color: var(--muted); margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Ironwood Hybrid ML-KEM-768 (<code>ztreamerd</code> Compact 1,268 B) vs. Discovery PIR</h1>
+    <p class="sub"><code>common-hybrid-mlkem</code> (<code>ce744571d1</code>) · <code>zakurad</code> PR #3029 (<code>27181c097c</code>) · <code>lwp-ironwood-opaque</code> (<code>500449b048</code>) · <code>ztreamerd</code> (<code>76a5699398</code>) · AMD Ryzen 9 9950X3D · <code>--release</code></p>
+  </header>
+
+  <div class="kpis">
+    <div class="card">
+      <div><span class="tag measured">Measured</span></div>
+      <div class="kpi-val" style="color: var(--mode1)">92.85 µs / act</div>
+      <div class="kpi-label">Zero-PIR compact 52 B scan (1T incl. ML-KEM decap; Classical: 82.34 µs)</div>
+    </div>
+    <div class="card">
+      <div><span class="tag modeled">Modeled</span></div>
+      <div class="kpi-val" style="color: var(--mode1)">79.1 act/day</div>
+      <div class="kpi-label">Daily-sync egress crossover (Mode 1 Compact 1,268 B vs. PIR cold, A=1)</div>
+    </div>
+    <div class="card">
+      <div><span class="tag modeled">Modeled</span></div>
+      <div class="kpi-val" style="color: var(--pir)">126.4×</div>
+      <div class="kpi-label">1,000-wallet egress cut at 10k act/day (380.40 vs. 3.01 GB/mo)</div>
+    </div>
+    <div class="card">
+      <div><span class="tag measured">Measured</span></div>
+      <div class="kpi-val" style="color: var(--mode0)">30.14 / 689.5 MiB</div>
+      <div class="kpi-label"><code>ztreamerd</code> VmRSS vs. PIR 2-slot 32 MiB server ΔVmRSS</div>
+    </div>
+  </div>
+
+  <h2>Layered Architecture <span class="tag measured">All 5 live E2E flows passed</span></h2>
+  <div class="card arch">
+    <div class="layer base">Layer 1 · Consensus (zakura#3029 @ 27181c097c): (4, 2) v7 opaque payloads · 0 B or 1,120 B standard relay · 500 B ZIP 317 fee chunks · ZTxIdIrnPaylLeaf / List</div>
+    <div class="layer">Layer 2 · Zero-PIR gRPC wallet (hybrid-direct, 0 PIR deps): CompactTxStreamer ([IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]) · 1,268 B/act · FillerPayload::Generator · compact 52 B decrypt · ovk_hybrid recovery</div>
+    <div class="layer pir">Layer 3 · Opt-in Discovery PIR (ironwood-pki-discovery Native P8): 1,120 B tag(16)||hint(16) · 4,096 × 8,192 B (32 MiB) span tables · 0.140% overflow · GetTransaction on hits</div>
+  </div>
+  <p class="note">One mixed <code>1,120 B</code> transaction on live <code>zakurad</code> + <code>ztreamerd</code> paid zero-PIR Bob (compact <code>1,268 B</code>) and Discovery PIR Carol (Native P8 + <code>CompactTxStreamer::GetTransaction</code>) simultaneously.</p>
+
+  <div class="grid-2">
+    <div>
+      <h2>CPU Per Action <span class="tag measured">Measured</span></h2>
+      <div class="card">
+        <div class="legend">
+          <span><i class="dot" style="background: var(--mode0)"></i>Classical (148 B)</span>
+          <span><i class="dot" style="background: var(--mode1)"></i>Zero-PIR Compact 1T (1,268 B)</span>
+          <span><i class="dot" style="background: var(--pir)"></i>Zero-PIR Compact 4T</span>
+          <span><i class="dot" style="background: var(--mode2)"></i>ML-KEM Decaps alone</span>
+        </div>
+        <!-- Linear scale: max = 110 us -> 270px bar width (x=195..465) -->
+        <svg viewBox="0 0 530 148" aria-label="Per-action CPU latency comparison">
+          <text x="10" y="34" fill="#98a2b3" font-size="11">Classical Ironwood (1T)</text>
+          <rect x="195" y="21" width="202.1" height="18" rx="3" fill="#f59e0b" />
+          <text x="403" y="34" fill="#eef1f5" font-size="11">82.34 µs</text>
+
+          <text x="10" y="66" fill="#98a2b3" font-size="11">Zero-PIR Compact (1T incl. decap)</text>
+          <rect x="195" y="53" width="227.9" height="18" rx="3" fill="#4ea8de" />
+          <text x="429" y="66" fill="#eef1f5" font-size="11">92.85 µs</text>
+
+          <text x="10" y="98" fill="#98a2b3" font-size="11">Zero-PIR Compact (4T incl. decap)</text>
+          <rect x="195" y="85" width="58.2" height="18" rx="3" fill="#34d399" />
+          <text x="259" y="98" fill="#eef1f5" font-size="11">23.70 µs</text>
+
+          <text x="10" y="130" fill="#98a2b3" font-size="11">ML-KEM-768 Decaps alone</text>
+          <rect x="195" y="117" width="13.2" height="18" rx="3" fill="#a78bfa" />
+          <text x="214" y="130" fill="#eef1f5" font-size="11">5.36 µs</text>
+        </svg>
+      </div>
+    </div>
+
+    <div>
+      <h2>1,000-Wallet Monthly Egress (Log Scale) <span class="tag modeled">Modeled</span></h2>
+      <div class="card">
+        <div class="legend">
+          <span><i class="dot" style="background: var(--mode0)"></i>Classical (148 B)</span>
+          <span><i class="dot" style="background: var(--mode1)"></i>Zero-PIR Compact (1,268 B)</span>
+          <span><i class="dot" style="background: var(--pir)"></i>Discovery PIR Cold</span>
+        </div>
+        <!-- Log10 scale from 0.1 GB (x=70) to 100,000 GB (x=470): width = 400 * (log10(v) + 1) / 6 -->
+        <svg viewBox="0 0 520 195" aria-label="1000-wallet monthly egress log scale">
+          <g fill="#64748b" font-size="10">
+            <text x="70" y="186" text-anchor="middle">0.1</text>
+            <text x="136.7" y="186" text-anchor="middle">1</text>
+            <text x="203.3" y="186" text-anchor="middle">10</text>
+            <text x="270" y="186" text-anchor="middle">100</text>
+            <text x="336.7" y="186" text-anchor="middle">1k</text>
+            <text x="403.3" y="186" text-anchor="middle">10k</text>
+            <text x="470" y="186" text-anchor="middle">100k GB</text>
+          </g>
+          <g stroke="#2a313b" stroke-width="1">
+            <line x1="70" y1="10" x2="70" y2="172" />
+            <line x1="136.7" y1="10" x2="136.7" y2="172" />
+            <line x1="203.3" y1="10" x2="203.3" y2="172" />
+            <line x1="270" y1="10" x2="270" y2="172" />
+            <line x1="336.7" y1="10" x2="336.7" y2="172" />
+            <line x1="403.3" y1="10" x2="403.3" y2="172" />
+            <line x1="470" y1="10" x2="470" y2="172" />
+          </g>
+
+          <!-- 1k act/day -->
+          <text x="8" y="38" fill="#eef1f5" font-size="11">1k/d</text>
+          <rect x="70" y="18" width="109.8" height="10" rx="2" fill="#f59e0b" />
+          <rect x="70" y="31" width="172.0" height="10" rx="2" fill="#4ea8de" />
+          <rect x="70" y="44" width="98.6" height="10" rx="2" fill="#34d399" />
+
+          <!-- 10k act/day -->
+          <text x="8" y="92" fill="#eef1f5" font-size="11">10k/d</text>
+          <rect x="70" y="72" width="176.5" height="10" rx="2" fill="#f59e0b" />
+          <rect x="70" y="85" width="238.7" height="10" rx="2" fill="#4ea8de" />
+          <rect x="70" y="98" width="98.6" height="10" rx="2" fill="#34d399" />
+
+          <!-- 1.14M act/day (ZIP 218 worst case) -->
+          <text x="8" y="146" fill="#eef1f5" font-size="11">1.14M/d</text>
+          <rect x="70" y="126" width="313.6" height="10" rx="2" fill="#f59e0b" />
+          <rect x="70" y="139" width="375.8" height="10" rx="2" fill="#4ea8de" />
+          <rect x="70" y="152" width="235.7" height="10" rx="2" fill="#34d399" />
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <h2>Mode Comparison Table (Measured + Modeled)</h2>
+  <div class="card table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Mode</th>
+          <th class="num">Raw B / act</th>
+          <th class="num">1T µs / act</th>
+          <th class="num">4T µs / act</th>
+          <th class="num">1k act/d GB/mo (1k w.)</th>
+          <th class="num">10k act/d GB/mo (1k w.)</th>
+          <th class="num">Mobile LTE 30d @ 10k/d</th>
+          <th class="num">Server RAM (MiB)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong style="color: var(--mode0)">Classical Ironwood</strong> (<code>GetBlockRange([IRONWOOD])</code>)</td>
+          <td class="num">148</td>
+          <td class="num">82.34</td>
+          <td class="num">21.72</td>
+          <td class="num">4.44</td>
+          <td class="num">44.40</td>
+          <td class="num">48.43 s</td>
+          <td class="num">30.14 (<code>ztreamerd</code>)</td>
+        </tr>
+        <tr>
+          <td><strong style="color: var(--mode1)">Zero-PIR Compact</strong> (<code>GetBlockRange([IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS])</code>)</td>
+          <td class="num">1,268</td>
+          <td class="num">92.85</td>
+          <td class="num">23.70</td>
+          <td class="num">38.04</td>
+          <td class="num">380.40</td>
+          <td class="num">365.25 s</td>
+          <td class="num">30.14 (<code>ztreamerd</code>)</td>
+        </tr>
+        <tr>
+          <td><strong style="color: var(--pir)">Opt-in Discovery PIR</strong> (Native P8 + <code>GetTransaction</code>)</td>
+          <td class="num">~3.9 B amort.*</td>
+          <td class="num">5.22+4.10 ms/span</td>
+          <td class="num">—</td>
+          <td class="num">3.01 (cold)</td>
+          <td class="num">3.01 (cold)</td>
+          <td class="num">3.51 s (cold)</td>
+          <td class="num">689.5 ΔVmRSS</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="note">*At 10k entries/span, Discovery PIR transfers <code>100,344 B</code> cold (setup+map+query+reply+overflow) or <code>39,440 B</code> warm (~<code>3.94 B</code>/action warm, <code>10.0 B</code>/action cold) plus <code>GetTransaction</code> (<code>11,605 B</code>) only for matched transactions. Compact 52 B decryption avoids streaming full 580 B note ciphertexts (<code>1,268 B/act</code> vs. <code>1,940 B/act</code>), fetching full transactions via <code>GetTransaction</code> only on matched notes.</p>
+  </div>
+
+  <h2>Exact Crossover Thresholds &amp; <code>500 B</code> ZIP 317 Fees</h2>
+  <div class="grid-2">
+    <div class="card table-scroll">
+      <table>
+        <thead>
+          <tr><th>Window</th><th>Tier</th><th class="num">A</th><th class="num">Wire M1=PIR</th><th class="num">Sync 4T M1=PIR</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1d</td><td>Fiber 100 Mbps</td><td class="num">1</td><td class="num">79.1 act/d</td><td class="num">274.3 act/d</td></tr>
+          <tr><td>1d</td><td>Mobile LTE 10 Mbps</td><td class="num">1</td><td class="num">79.1 act/d</td><td class="num">184.2 act/d</td></tr>
+          <tr><td>1d</td><td>Mobile LTE 10 Mbps</td><td class="num">5</td><td class="num">200.6 act/d</td><td class="num">311.2 act/d</td></tr>
+          <tr><td>30d</td><td>Mobile LTE 10 Mbps</td><td class="num">1</td><td class="num">78.4 act/d</td><td class="num">92.8 act/d</td></tr>
+          <tr><td>1yr</td><td>Mobile LTE 10 Mbps</td><td class="num">1</td><td class="num">78.4 act/d</td><td class="num">85.2 act/d</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Modeled with measured host inputs (<code>results/results.json</code>). Above ~79 act/day, Discovery PIR lowers total server egress vs. Mode 1 Compact <code>1,268 B</code>.</p>
+    </div>
+
+    <div class="card table-scroll">
+      <table>
+        <thead>
+          <tr><th>2-act Payload</th><th>Chunk</th><th class="num">Total LA</th><th class="num">@ 5,000 zat</th><th class="num">@ 1,000 zat</th><th>Relay</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>0 B (empty v2)</td><td>—</td><td class="num">2</td><td class="num">10,000</td><td class="num">2,000</td><td>Allowed</td></tr>
+          <tr><td><strong>1,120 B (primary)</strong></td><td><strong>500 B / act</strong></td><td class="num"><strong>8</strong></td><td class="num"><strong>40,000</strong></td><td class="num"><strong>8,000</strong></td><td><strong>Allowed</strong></td></tr>
+          <tr><td>1,120 B (per-bundle)</td><td>500 B / bdl</td><td class="num">7</td><td class="num">35,000</td><td class="num">7,000</td><td>Allowed</td></tr>
+          <tr><td>1,088 B (per-action)</td><td>500 B / act</td><td class="num">8</td><td class="num">40,000</td><td class="num">8,000</td><td>Mined-only</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Under live <code>zakura#3029</code> / <code>#944</code> (<code>500 B</code> per-action chunks), both <code>1,088 B</code> and <code>1,120 B</code> add 3 extra LA/action (4 total LA/action).</p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,39 @@
+[package]
+name = "hybrid-direct"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Standalone zero-PIR Hybrid ML-KEM-768 wallet and tonic gRPC CompactTxStreamer client on common-hybrid-mlkem"
+
+[dependencies]
+anyhow.workspace = true
+blake2b_simd.workspace = true
+bytes.workspace = true
+chacha20poly1305.workspace = true
+hex.workspace = true
+incrementalmerkletree.workspace = true
+ml-kem = { workspace = true, features = ["zeroize"] }
+orchard.workspace = true
+pasta_curves.workspace = true
+prost.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+zcash_address.workspace = true
+zcash_note_encryption.workspace = true
+zcash_primitives.workspace = true
+zcash_protocol.workspace = true
+zcash_transparent.workspace = true
+zeroize.workspace = true
+zip32.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true
